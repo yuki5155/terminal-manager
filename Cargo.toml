@@ -1,0 +1,12 @@
+[package]
+name = "terminal-manager"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+eframe = "0.38.0"
+egui = "0.38"
+png = "0.18"
+portable-pty = "0.9.0"
+vt100 = "0.18.1"
