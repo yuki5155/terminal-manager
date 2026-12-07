@@ -1,6 +1,7 @@
 //! 1 つのターミナル (疑似端末 + シェル + 画面状態) を表す。
 
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,9 +28,14 @@ pub struct Session {
 }
 
 impl Session {
-    /// ユーザーのログインシェルを新しい疑似端末で起動する。
+    /// ユーザーのログインシェルを新しい疑似端末で起動する。`cwd` が None ならホームで開く。
     /// 出力は別スレッドで読み取り、届くたびに `ctx` へ再描画を要求する。
-    pub fn spawn(id: SessionId, name: String, ctx: egui::Context) -> Result<Self> {
+    pub fn spawn(
+        id: SessionId,
+        name: String,
+        cwd: Option<&Path>,
+        ctx: egui::Context,
+    ) -> Result<Self> {
         let size = (24, 80);
         let pair = native_pty_system()
             .openpty(PtySize {
@@ -45,8 +51,13 @@ impl Session {
         cmd.arg("-l");
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
-        if let Some(home) = std::env::var_os("HOME") {
-            cmd.cwd(home);
+        match cwd {
+            Some(dir) => cmd.cwd(dir),
+            None => {
+                if let Some(home) = std::env::var_os("HOME") {
+                    cmd.cwd(home);
+                }
+            }
         }
 
         let child = pair
@@ -130,6 +141,15 @@ impl Session {
         });
     }
 
+    /// シェルの現在のディレクトリ (cd した後の場所)。
+    pub fn cwd(&self) -> Result<PathBuf> {
+        let pid = self
+            .child
+            .process_id()
+            .context("シェルのプロセスが見つかりません")?;
+        crate::startup::cwd_of_pid(pid)
+    }
+
     pub fn exited(&self) -> bool {
         self.exited.load(Ordering::Relaxed)
     }
@@ -170,4 +190,29 @@ impl Drop for Session {
 
 fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cwd_follows_cd() {
+        let tmp = std::env::temp_dir().canonicalize().unwrap();
+        let mut s = Session::spawn(1, "t".into(), Some(&tmp), egui::Context::default()).unwrap();
+        // シェルの起動を待つ
+        let wait = |s: &Session, want: &Path| {
+            for _ in 0..50 {
+                if s.cwd().ok().as_deref() == Some(want) {
+                    return true;
+                }
+                thread::sleep(std::time::Duration::from_millis(100));
+            }
+            false
+        };
+        assert!(wait(&s, &tmp), "起動したディレクトリが取れること");
+        let home = PathBuf::from(std::env::var("HOME").unwrap()).canonicalize().unwrap();
+        s.send_text("cd ~", true);
+        assert!(wait(&s, &home), "cd した後のディレクトリが取れること");
+    }
 }

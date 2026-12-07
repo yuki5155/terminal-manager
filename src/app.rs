@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use crate::demo::{self, Demo};
 use crate::external::{self, ExternalTab};
 use crate::session::{Session, SessionId};
+use crate::startup::{self, StartupEntry};
 use crate::term_view;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +68,8 @@ pub struct App {
     active_ext: Option<String>,
     /// 外部タブへの送信はスレッドで行うので、結果をここで受け取る
     ext_send_error: Arc<Mutex<Option<String>>>,
+    /// 起動時に開くターミナル
+    startup: Vec<StartupEntry>,
 }
 
 impl App {
@@ -94,15 +97,41 @@ impl App {
             ext_checked: HashSet::new(),
             active_ext: None,
             ext_send_error: Arc::new(Mutex::new(None)),
+            startup: Vec::new(),
         };
-        app.new_session();
+        // デモのときは登録内容を使わず、毎回同じ状態から始める (TM_DEMO_LOAD_STARTUP で読み込む)
+        if app.demo.is_none() || std::env::var_os("TM_DEMO_LOAD_STARTUP").is_some() {
+            app.startup = startup::load();
+        }
+        if app.startup.is_empty() {
+            app.new_session();
+        } else {
+            for e in app.startup.clone() {
+                app.open_session(Some(e.name), Some(&e.dir));
+            }
+            if let Some(first) = app.sessions.first() {
+                app.active = Some(first.id);
+            }
+        }
         app
     }
 
     fn new_session(&mut self) {
+        self.open_session(None, None);
+    }
+
+    fn open_session(&mut self, name: Option<String>, dir: Option<&std::path::Path>) {
         let id = self.next_id;
         self.next_id += 1;
-        match Session::spawn(id, format!("ターミナル {id}"), self.ctx.clone()) {
+        let name = name.unwrap_or_else(|| format!("ターミナル {id}"));
+        let dir = dir.filter(|d| {
+            let ok = d.is_dir();
+            if !ok {
+                self.status = Some(format!("{} が見つからないため、ホームで開きました", d.display()));
+            }
+            ok
+        });
+        match Session::spawn(id, name, dir, self.ctx.clone()) {
             Ok(s) => {
                 self.sessions.push(s);
                 self.select_internal(id);
@@ -120,6 +149,90 @@ impl App {
                 self.active = self.sessions.get(next).map(|s| s.id);
             }
         }
+    }
+
+    // ---------------------------------------------------------------- 起動時に開く登録
+
+    fn add_startup(&mut self, name: String, dir: std::path::PathBuf) {
+        let entry = StartupEntry { name, dir };
+        if self.startup.contains(&entry) {
+            self.status = Some(format!("「{}」はすでに登録されています", entry.name));
+            return;
+        }
+        self.status = Some(format!(
+            "次回の起動時に開くよう登録しました: {} ({})",
+            entry.name,
+            entry.dir.display()
+        ));
+        self.startup.push(entry);
+        self.save_startup();
+    }
+
+    fn save_startup(&mut self) {
+        if let Err(e) = startup::save(&self.startup) {
+            self.status = Some(format!("登録内容を保存できませんでした: {e:#}"));
+        }
+    }
+
+    fn register_internal(&mut self, id: SessionId) {
+        let Some(s) = self.sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        match s.cwd() {
+            Ok(dir) => self.add_startup(s.name.clone(), dir),
+            Err(e) => self.status = Some(format!("ディレクトリを取得できませんでした: {e:#}")),
+        }
+    }
+
+    fn register_external(&mut self, tty: &str) {
+        let Some(tab) = self.ext_tabs.iter().find(|t| t.tty == tty) else {
+            return;
+        };
+        match startup::cwd_of_tty(tty) {
+            Ok(dir) => {
+                let name = startup::name_from_title(&tab.title, &dir);
+                self.add_startup(name, dir);
+            }
+            Err(e) => self.status = Some(format!("ディレクトリを取得できませんでした: {e:#}")),
+        }
+    }
+
+    fn startup_menu(&mut self, ui: &mut egui::Ui) {
+        let label = format!("★ 起動時に開く ({})", self.startup.len());
+        ui.menu_button(label, |ui| {
+            if self.startup.is_empty() {
+                ui.label("まだ登録がありません。");
+                ui.label(
+                    RichText::new("各ターミナルの ★ ボタンで、今いるディレクトリを登録できます。")
+                        .small()
+                        .weak(),
+                );
+                return;
+            }
+            ui.label(RichText::new("次回の起動時に、この順で開きます").small().weak());
+            let mut remove = None;
+            let mut open = None;
+            for (i, e) in self.startup.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").on_hover_text("登録を外す").clicked() {
+                        remove = Some(i);
+                    }
+                    if ui.small_button("開く").on_hover_text("今すぐ開く").clicked() {
+                        open = Some(i);
+                    }
+                    ui.label(RichText::new(&e.name).strong());
+                    ui.label(RichText::new(e.dir.display().to_string()).small().weak());
+                });
+            }
+            if let Some(i) = remove {
+                self.startup.remove(i);
+                self.save_startup();
+            }
+            if let Some(i) = open {
+                let e = self.startup[i].clone();
+                self.open_session(Some(e.name), Some(&e.dir));
+            }
+        });
     }
 
     fn select_internal(&mut self, id: SessionId) {
@@ -219,6 +332,7 @@ impl App {
             if ui.button("＋ 新しいターミナル").clicked() {
                 self.new_session();
             }
+            self.startup_menu(ui);
             ui.separator();
             ui.checkbox(&mut self.mono_green, "緑一色")
                 .on_hover_text("Claude Code などが指定する色も含めて、すべて緑系で表示します");
@@ -453,12 +567,13 @@ impl App {
     fn external_card(&mut self, ui: &mut egui::Ui, i: usize) {
         let tab = self.ext_tabs[i].clone();
         let is_active = self.active_ext.as_ref() == Some(&tab.tty);
+        let mut register = false;
         let resp = Self::card_frame(ui, is_active)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     self.ext_checkbox(ui, &tab.tty);
-                    let r = Self::title_label(ui, tab.display_name(), 100.0)
+                    let r = Self::title_label(ui, tab.display_name(), 130.0)
                         .on_hover_text(tab.display_name());
                     if r.clicked() {
                         self.select_external(tab.tty.clone());
@@ -466,6 +581,9 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("↗").on_hover_text("Terminal.app で開く").clicked() {
                             let _ = external::focus(&tab.tty);
+                        }
+                        if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
+                            register = true;
                         }
                         let (txt, color) = if tab.busy {
                             ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
@@ -478,6 +596,9 @@ impl App {
                 Self::preview_label(ui, tab.preview_lines(3));
             })
             .response;
+        if register {
+            self.register_external(&tab.tty);
+        }
         if resp.interact(egui::Sense::click()).clicked() {
             self.select_external(tab.tty);
         }
@@ -503,6 +624,7 @@ impl App {
         let is_active = self.active == Some(id);
         let mut close = false;
         let mut select = false;
+        let mut register = false;
         let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
             return false;
         };
@@ -519,6 +641,9 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.small_button("×").on_hover_text("閉じる").clicked() {
                             close = true;
+                        }
+                        if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
+                            register = true;
                         }
                         let s = &self.sessions[idx];
                         let (txt, color) = if s.exited() {
@@ -538,6 +663,9 @@ impl App {
         }
         if select {
             self.select_internal(id);
+        }
+        if register {
+            self.register_internal(id);
         }
         close
     }
@@ -599,6 +727,8 @@ impl App {
             let mut close = None;
             let mut zoom = None;
             let mut zoom_ext = None;
+            let mut register = None;
+            let mut register_ext = None;
             for i in 0..n {
                 let (r, c) = (i / cols, i % cols);
                 let min = area.min + egui::vec2(c as f32 * (w + gap), r as f32 * (h + gap));
@@ -624,7 +754,7 @@ impl App {
                             let tab = self.ext_tabs[i - n_int].clone();
                             ui.horizontal(|ui| {
                                 self.ext_checkbox(ui, &tab.tty);
-                                Self::title_label(ui, tab.display_name(), 70.0)
+                                Self::title_label(ui, tab.display_name(), 100.0)
                                     .on_hover_text(tab.display_name());
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
@@ -642,6 +772,9 @@ impl App {
                                             .clicked()
                                         {
                                             zoom_ext = Some(tab.tty.clone());
+                                        }
+                                        if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
+                                            register_ext = Some(tab.tty.clone());
                                         }
                                     },
                                 );
@@ -673,6 +806,9 @@ impl App {
                                     {
                                         zoom = Some(s.id);
                                     }
+                                    if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
+                                        register = Some(s.id);
+                                    }
                                 },
                             );
                         });
@@ -690,6 +826,12 @@ impl App {
             if let Some(tty) = zoom_ext {
                 self.select_external(tty);
                 self.mode = Mode::List;
+            }
+            if let Some(id) = register {
+                self.register_internal(id);
+            }
+            if let Some(tty) = register_ext {
+                self.register_external(&tty);
             }
             if let Some(id) = close {
                 self.close_session(id);

@@ -3,6 +3,7 @@ mod demo;
 mod external;
 mod input;
 mod session;
+mod startup;
 mod term_view;
 
 use std::sync::Arc;
