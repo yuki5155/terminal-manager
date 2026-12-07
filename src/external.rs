@@ -10,6 +10,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 
+/// Terminal.app 連携は macOS だけで使える
+pub const SUPPORTED: bool = cfg!(target_os = "macos");
+
 const POLL_INTERVAL: Duration = Duration::from_millis(1500);
 const RS: char = '\u{1e}';
 const US: char = '\u{1f}';
@@ -39,7 +42,10 @@ impl ExternalTab {
     pub fn preview_lines(&self, n: usize) -> Vec<String> {
         let lines: Vec<&str> = self.contents.lines().filter(|l| is_meaningful(l)).collect();
         let start = lines.len().saturating_sub(n);
-        lines[start..].iter().map(|l| l.trim_end().to_string()).collect()
+        lines[start..]
+            .iter()
+            .map(|l| l.trim_end().to_string())
+            .collect()
     }
 }
 
@@ -48,8 +54,9 @@ fn is_meaningful(line: &str) -> bool {
     if t.is_empty() || t.contains("auto mode") || t.contains("shift+tab") {
         return false;
     }
-    !t.chars()
-        .all(|c| c.is_whitespace() || matches!(c, '─' | '━' | '═' | '│' | '❯' | '>' | '╭' | '╮' | '╰' | '╯'))
+    !t.chars().all(|c| {
+        c.is_whitespace() || matches!(c, '─' | '━' | '═' | '│' | '❯' | '>' | '╭' | '╮' | '╰' | '╯')
+    })
 }
 
 #[derive(Default)]
@@ -67,8 +74,8 @@ pub struct Watcher {
 impl Watcher {
     pub fn start(ctx: egui::Context) -> Self {
         let snapshot = Arc::new(Mutex::new(Snapshot::default()));
-        let enabled = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        {
+        let enabled = Arc::new(std::sync::atomic::AtomicBool::new(SUPPORTED));
+        if SUPPORTED {
             let snapshot = Arc::clone(&snapshot);
             let enabled = Arc::clone(&enabled);
             thread::spawn(move || {
@@ -257,7 +264,9 @@ mod tests {
             tty: "/dev/ttys001".into(),
             title: String::new(),
             busy: true,
-            contents: "✻ Worked for 39s\n────────\n❯ \n────────\n  ⏵⏵ auto mode on (shift+tab to cycle)".into(),
+            contents:
+                "✻ Worked for 39s\n────────\n❯ \n────────\n  ⏵⏵ auto mode on (shift+tab to cycle)"
+                    .into(),
         };
         assert_eq!(tab.preview_lines(3), vec!["✻ Worked for 39s"]);
     }

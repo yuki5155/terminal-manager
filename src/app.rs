@@ -91,7 +91,7 @@ impl App {
             demo: Demo::from_env(),
             mono_green: true,
             watcher: external::Watcher::start(ctx_for_watcher),
-            show_external: true,
+            show_external: external::SUPPORTED,
             ext_tabs: Vec::new(),
             ext_error: None,
             ext_checked: HashSet::new(),
@@ -127,7 +127,10 @@ impl App {
         let dir = dir.filter(|d| {
             let ok = d.is_dir();
             if !ok {
-                self.status = Some(format!("{} が見つからないため、ホームで開きました", d.display()));
+                self.status = Some(format!(
+                    "{} が見つからないため、ホームで開きました",
+                    d.display()
+                ));
             }
             ok
         });
@@ -209,7 +212,11 @@ impl App {
                 );
                 return;
             }
-            ui.label(RichText::new("次回の起動時に、この順で開きます").small().weak());
+            ui.label(
+                RichText::new("次回の起動時に、この順で開きます")
+                    .small()
+                    .weak(),
+            );
             let mut remove = None;
             let mut open = None;
             for (i, e) in self.startup.iter().enumerate() {
@@ -217,7 +224,11 @@ impl App {
                     if ui.small_button("×").on_hover_text("登録を外す").clicked() {
                         remove = Some(i);
                     }
-                    if ui.small_button("開く").on_hover_text("今すぐ開く").clicked() {
+                    if ui
+                        .small_button("開く")
+                        .on_hover_text("今すぐ開く")
+                        .clicked()
+                    {
                         open = Some(i);
                     }
                     ui.label(RichText::new(&e.name).strong());
@@ -336,7 +347,8 @@ impl App {
             ui.separator();
             ui.checkbox(&mut self.mono_green, "緑一色")
                 .on_hover_text("Claude Code などが指定する色も含めて、すべて緑系で表示します");
-            if ui
+            if external::SUPPORTED
+                && ui
                 .checkbox(&mut self.show_external, "Terminal.app のタブも表示")
                 .on_hover_text("すでに開いている Terminal.app のタブを一覧に加え、送信先にできるようにします")
                 .changed()
@@ -373,7 +385,11 @@ impl App {
             };
             ui.label(RichText::new(format!("({n} 個)")).color(ui.visuals().weak_text_color()));
             ui.checkbox(&mut self.send_enter, "末尾で Enter");
-            if ui.button("Ctrl+C").on_hover_text("送信先に割り込み (Ctrl+C) を送る").clicked() {
+            if ui
+                .button("Ctrl+C")
+                .on_hover_text("送信先に割り込み (Ctrl+C) を送る")
+                .clicked()
+            {
                 self.send(Some(&[0x03]));
             }
             if let Some(e) = self.ext_send_error.lock().unwrap().as_ref() {
@@ -536,7 +552,11 @@ impl App {
 
     /// プレビュー。1 行ずつ、はみ出す分は「…」で切って表示する。
     fn preview_label(ui: &mut egui::Ui, lines: Vec<String>) {
-        let lines = if lines.is_empty() { vec![" ".to_string()] } else { lines };
+        let lines = if lines.is_empty() {
+            vec![" ".to_string()]
+        } else {
+            lines
+        };
         for line in lines {
             ui.add(
                 egui::Label::new(
@@ -579,10 +599,18 @@ impl App {
                         self.select_external(tab.tty.clone());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("↗").on_hover_text("Terminal.app で開く").clicked() {
+                        if ui
+                            .small_button("↗")
+                            .on_hover_text("Terminal.app で開く")
+                            .clicked()
+                        {
                             let _ = external::focus(&tab.tty);
                         }
-                        if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
+                        if ui
+                            .small_button("★")
+                            .on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します")
+                            .clicked()
+                        {
                             register = true;
                         }
                         let (txt, color) = if tab.busy {
@@ -642,7 +670,11 @@ impl App {
                         if ui.small_button("×").on_hover_text("閉じる").clicked() {
                             close = true;
                         }
-                        if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
+                        if ui
+                            .small_button("★")
+                            .on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します")
+                            .clicked()
+                        {
                             register = true;
                         }
                         let s = &self.sessions[idx];
@@ -767,7 +799,7 @@ impl App {
                                             let _ = external::focus(&tab.tty);
                                         }
                                         if ui
-                                            .small_button("⛶")
+                                            .small_button("拡大")
                                             .on_hover_text("リストモードで大きく表示")
                                             .clicked()
                                         {
@@ -800,7 +832,7 @@ impl App {
                                         close = Some(s.id);
                                     }
                                     if ui
-                                        .small_button("⛶")
+                                        .small_button("拡大")
                                         .on_hover_text("リストモードで大きく表示")
                                         .clicked()
                                     {

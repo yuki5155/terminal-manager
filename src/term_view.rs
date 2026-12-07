@@ -84,6 +84,9 @@ fn handle_input(ui: &mut Ui, session: &mut Session, rect: Rect, origin: Pos2, cw
         match ev {
             Event::Text(t) => out.extend_from_slice(t.as_bytes()),
             Event::Paste(t) => out.extend(input::paste_bytes(&t, bracketed)),
+            // Linux / Windows では Ctrl+C・Ctrl+X が egui の「コピー」「切り取り」になるので、端末の制御コードに戻す
+            Event::Copy if !cfg!(target_os = "macos") => out.push(0x03),
+            Event::Cut if !cfg!(target_os = "macos") => out.push(0x18),
             Event::Ime(egui::ImeEvent::Commit(t)) => out.extend_from_slice(t.as_bytes()),
             Event::Key {
                 key,
@@ -149,7 +152,13 @@ fn paint(
             let flush = |run: &mut String, start: u16, color: Color32| {
                 if !run.is_empty() {
                     let pos = Pos2::new(origin.x + start as f32 * cw, y);
-                    painter.text(pos, egui::Align2::LEFT_TOP, run.as_str(), font.clone(), color);
+                    painter.text(
+                        pos,
+                        egui::Align2::LEFT_TOP,
+                        run.as_str(),
+                        font.clone(),
+                        color,
+                    );
                     run.clear();
                 }
             };
@@ -208,7 +217,12 @@ fn paint(
             if focused {
                 painter.rect_filled(r, CornerRadius::ZERO, CURSOR.gamma_multiply(0.7));
             } else {
-                painter.rect_stroke(r, CornerRadius::ZERO, Stroke::new(1.0, CURSOR), StrokeKind::Inside);
+                painter.rect_stroke(
+                    r,
+                    CornerRadius::ZERO,
+                    Stroke::new(1.0, CURSOR),
+                    StrokeKind::Inside,
+                );
             }
         }
 

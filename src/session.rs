@@ -1,14 +1,14 @@
 //! 1 つのターミナル (疑似端末 + シェル + 画面状態) を表す。
 
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
 use std::num::NonZeroU16;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use anyhow::{Context as _, Result};
-use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 pub type SessionId = u64;
 
@@ -46,7 +46,12 @@ impl Session {
             })
             .context("疑似端末を開けませんでした")?;
 
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+        let default_shell = if cfg!(target_os = "macos") {
+            "/bin/zsh"
+        } else {
+            "/bin/bash"
+        };
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| default_shell.into());
         let mut cmd = CommandBuilder::new(shell);
         cmd.arg("-l");
         cmd.env("TERM", "xterm-256color");
@@ -211,7 +216,9 @@ mod tests {
             false
         };
         assert!(wait(&s, &tmp), "起動したディレクトリが取れること");
-        let home = PathBuf::from(std::env::var("HOME").unwrap()).canonicalize().unwrap();
+        let home = PathBuf::from(std::env::var("HOME").unwrap())
+            .canonicalize()
+            .unwrap();
         s.send_text("cd ~", true);
         assert!(wait(&s, &home), "cd した後のディレクトリが取れること");
     }

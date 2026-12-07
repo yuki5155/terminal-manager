@@ -29,11 +29,34 @@ fn main() -> eframe::Result {
     )
 }
 
-/// 端末用に Menlo、日本語用にヒラギノを読み込む (見つからなければ egui の標準フォントのまま)。
+/// 端末用の等幅フォントと日本語フォントを OS ごとの候補から読み込む
+/// (見つからなければ egui の標準フォントのまま)。
 fn setup_fonts(ctx: &egui::Context) {
+    #[cfg(target_os = "macos")]
+    const MONO: &[&str] = &["/System/Library/Fonts/Menlo.ttc"];
+    #[cfg(target_os = "macos")]
+    const CJK: &[&str] = &["/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"];
+
+    #[cfg(not(target_os = "macos"))]
+    const MONO: &[&str] = &[
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    ];
+    #[cfg(not(target_os = "macos"))]
+    const CJK: &[&str] = &[
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/takao-gothic/TakaoGothic.ttf",
+        "/usr/share/fonts/opentype/ipafont-gothic/ipag.ttf",
+    ];
+
     let mut fonts = FontDefinitions::default();
-    let mut add = |name: &str, path: &str, families: &[(FontFamily, bool)]| {
-        let Ok(bytes) = std::fs::read(path) else {
+    let mut add = |name: &str, candidates: &[&str], families: &[(FontFamily, bool)]| {
+        let Some(bytes) = candidates.iter().find_map(|p| std::fs::read(p).ok()) else {
             return;
         };
         fonts
@@ -48,15 +71,14 @@ fn setup_fonts(ctx: &egui::Context) {
             }
         }
     };
+    add("mono", MONO, &[(FontFamily::Monospace, true)]);
     add(
-        "menlo",
-        "/System/Library/Fonts/Menlo.ttc",
-        &[(FontFamily::Monospace, true)],
-    );
-    add(
-        "hiragino",
-        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
-        &[(FontFamily::Proportional, false), (FontFamily::Monospace, false)],
+        "cjk",
+        CJK,
+        &[
+            (FontFamily::Proportional, false),
+            (FontFamily::Monospace, false),
+        ],
     );
     ctx.set_fonts(fonts);
 }

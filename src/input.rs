@@ -115,8 +115,14 @@ mod tests {
     #[test]
     fn arrows_follow_cursor_mode() {
         let m = Modifiers::default();
-        assert_eq!(key_to_bytes(Key::ArrowUp, m, false), Some(b"\x1b[A".to_vec()));
-        assert_eq!(key_to_bytes(Key::ArrowUp, m, true), Some(b"\x1bOA".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, m, false),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(
+            key_to_bytes(Key::ArrowUp, m, true),
+            Some(b"\x1bOA".to_vec())
+        );
     }
 
     #[test]
@@ -129,7 +135,10 @@ mod tests {
             shift: true,
             ..Default::default()
         };
-        assert_eq!(key_to_bytes(Key::Tab, shift, false), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(
+            key_to_bytes(Key::Tab, shift, false),
+            Some(b"\x1b[Z".to_vec())
+        );
     }
 
     #[test]

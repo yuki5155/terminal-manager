@@ -1,7 +1,8 @@
 //! 起動時に開くターミナルの登録と、ターミナルの現在のディレクトリの取得。
 //!
-//! 登録内容は `~/Library/Application Support/terminal-manager/startup.tsv` に
-//! 「名前<TAB>ディレクトリ」の形で 1 行ずつ保存する。
+//! 登録内容は「名前<TAB>ディレクトリ」の形で 1 行ずつ、次のファイルに保存する。
+//! - macOS: `~/Library/Application Support/terminal-manager/startup.tsv`
+//! - Linux: `$XDG_CONFIG_HOME/terminal-manager/startup.tsv` (未設定なら `~/.config/...`)
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -15,8 +16,16 @@ pub struct StartupEntry {
 }
 
 pub fn config_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join("Library/Application Support/terminal-manager/startup.tsv"))
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let base = if cfg!(target_os = "macos") {
+        home.join("Library/Application Support")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| home.join(".config"))
+    };
+    Some(base.join("terminal-manager/startup.tsv"))
 }
 
 pub fn load() -> Vec<StartupEntry> {
@@ -64,7 +73,9 @@ fn serialize(entries: &[StartupEntry]) -> String {
 /// Terminal.app のタイトル (例: "✳ 進める") から、先頭の記号を除いた名前を作る。
 /// 名前にならなければディレクトリ名を使う。
 pub fn name_from_title(title: &str, dir: &Path) -> String {
-    let t = title.trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    let t = title
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim();
     if t.is_empty() || t == "Terminal" {
         dir.file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -74,8 +85,12 @@ pub fn name_from_title(title: &str, dir: &Path) -> String {
     }
 }
 
-/// プロセスの現在のディレクトリ。
+/// プロセスの現在のディレクトリ。Linux は /proc から、macOS は lsof で調べる。
 pub fn cwd_of_pid(pid: u32) -> Result<PathBuf> {
+    if cfg!(target_os = "linux") {
+        return std::fs::read_link(format!("/proc/{pid}/cwd"))
+            .with_context(|| format!("プロセス {pid} のディレクトリが分かりませんでした"));
+    }
     let out = Command::new("lsof")
         .args(["-a", "-p", &pid.to_string(), "-d", "cwd", "-Fn"])
         .output()?;
@@ -163,7 +178,10 @@ mod tests {
     #[test]
     fn lsof_output() {
         let out = "p85270\nfcwd\nn/Users/me/Desktop\n";
-        assert_eq!(parse_lsof_cwd(out), Some(PathBuf::from("/Users/me/Desktop")));
+        assert_eq!(
+            parse_lsof_cwd(out),
+            Some(PathBuf::from("/Users/me/Desktop"))
+        );
     }
 
     #[test]

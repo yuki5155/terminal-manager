@@ -5,7 +5,7 @@
 ## モード
 
 - **☰ リスト**: 左側にターミナルを縦に並べて表示します。各項目には最後の数行がプレビューされます。クリックで選ぶと、右側に大きく表示されて操作できます。名前はダブルクリックで変更できます。
-- **▦ タイル**: すべてのターミナルをウィンドウ内にタイル状に並べて表示します。各タイルでそのまま操作できます。「⛶」でリストモードの拡大表示に切り替わります。
+- **▦ タイル**: すべてのターミナルをウィンドウ内にタイル状に並べて表示します。各タイルでそのまま操作できます。「拡大」でリストモードの拡大表示に切り替わります。
 
 ターミナルは黒背景・緑文字です。上部の「緑一色」をオンにすると (最初からオン)、Claude Code などのアプリが指定する色も明るさだけ残して緑系に変換します。
 
@@ -28,7 +28,7 @@
 - Terminal.app のタブを登録しても、次回は**アプリ内のターミナル**として開きます (遅延なしで操作できます)。引き継ぐのはディレクトリと名前だけで、動いていたコマンドや画面の履歴は引き継ぎません
 - Claude Code などが動いているタブは、そのコマンドのディレクトリを登録します
 - 上部の「★ 起動時に開く (N)」で、登録の一覧の確認・削除、今すぐ開くことができます
-- 登録内容は `~/Library/Application Support/terminal-manager/startup.tsv` に保存されます (1 行に「名前<TAB>ディレクトリ」)
+- 登録内容は macOS では `~/Library/Application Support/terminal-manager/startup.tsv`、Linux では `~/.config/terminal-manager/startup.tsv` に保存されます (1 行に「名前<TAB>ディレクトリ」)
 - 登録がなければ、これまでどおりホームでターミナルを 1 つ開きます
 
 ## 送信バー (画面下部)
@@ -40,13 +40,38 @@
 - ↑↓ キーで送信履歴を呼び出せます
 - 「Ctrl+C」ボタンで、送信先にまとめて割り込みを送れます
 
+## 対応 OS
+
+- **macOS**: すべての機能が使えます
+- **Linux** (X11 / Wayland): Terminal.app 連携以外のすべての機能が使えます
+
 ## ビルドと起動
 
 ```sh
 cargo run --release
 ```
 
-macOS では Menlo とヒラギノ角ゴシックを読み込みます (見つからない場合は egui の標準フォントを使います)。
+Linux では、ビルドに次のパッケージが必要です (Debian / Ubuntu の場合):
+
+```sh
+sudo apt install build-essential libxkbcommon-dev libwayland-dev libx11-dev
+# 日本語の表示用 (おすすめ)
+sudo apt install fonts-noto-cjk fonts-dejavu-core
+```
+
+フォントは、macOS では Menlo とヒラギノ角ゴシック、Linux では DejaVu Sans Mono と Noto Sans CJK などを探して読み込みます (見つからない場合は egui の標準フォントを使います)。
+
+Linux では Ctrl+C / Ctrl+X はそのままターミナルに送られます。Ctrl+V は貼り付けになります。
+
+### Linux 版の確認 (Docker)
+
+```sh
+docker build -f Dockerfile.linux -t terminal-manager-linux .
+docker run --rm -v "$PWD":/app -v "$PWD/out":/out terminal-manager-linux \
+  bash -c 'cargo test && TM_DEMO_DIR=/out xvfb-run -a ./target/debug/terminal-manager'
+```
+
+仮想ディスプレイ (Xvfb) の上でデモを動かし、`out/list.png` と `out/tile.png` に画面を保存します。
 
 ## 動作確認用デモ
 

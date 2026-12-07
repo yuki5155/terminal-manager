@@ -1,0 +1,12 @@
+# Linux 版のビルド・テスト・画面確認用 (Xvfb 上でデモを動かしてスクリーンショットを撮る)
+FROM rust:1-bookworm
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libxcursor1 libxrandr2 libxi6 \
+        libwayland-dev libgl1 libegl1 libgl1-mesa-dri mesa-vulkan-drivers libvulkan1 \
+        xvfb xauth fonts-dejavu-core fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup component add clippy rustfmt
+
+WORKDIR /app
