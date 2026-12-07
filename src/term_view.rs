@@ -9,9 +9,9 @@ use crate::input;
 use crate::session::Session;
 
 pub const FONT_SIZE: f32 = 13.0;
-pub const DEFAULT_FG: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
-pub const DEFAULT_BG: Color32 = Color32::from_rgb(0x1a, 0x1b, 0x1e);
-const CURSOR: Color32 = Color32::from_rgb(0x9c, 0xdc, 0xfe);
+pub const DEFAULT_FG: Color32 = Color32::from_rgb(0x33, 0xff, 0x33);
+pub const DEFAULT_BG: Color32 = Color32::BLACK;
+const CURSOR: Color32 = Color32::from_rgb(0x33, 0xff, 0x33);
 
 /// `session` を `ui` の残りの領域いっぱいに描く。クリックするとキーボード入力を受け付ける。
 pub fn show(ui: &mut Ui, session: &mut Session) -> Response {
@@ -247,7 +247,7 @@ fn to_color32(c: vt100::Color, default: Color32, bold: bool) -> Color32 {
 }
 
 const BASE16: [(u8, u8, u8); 16] = [
-    (0x1a, 0x1b, 0x1e),
+    (0x00, 0x00, 0x00),
     (0xe0, 0x6c, 0x75),
     (0x98, 0xc3, 0x79),
     (0xe5, 0xc0, 0x7b),
