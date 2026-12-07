@@ -2,6 +2,7 @@
 name = "terminal-manager"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Manage many terminals in one window: list / tile views and broadcast commands (macOS & Linux)"
 license = "MIT"
 repository = "https://github.com/yuki5155/terminal-manager"

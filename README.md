@@ -1,97 +1,165 @@
 # Terminal Manager
 
-A Rust desktop app (egui + portable-pty + vt100) for managing many terminals in one window.
-List view / tile view, broadcast commands to selected terminals, a green-on-black theme,
-startup directories, and (on macOS) existing Terminal.app tabs. Works on macOS and Linux.
+[![CI](https://github.com/yuki5155/terminal-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/yuki5155/terminal-manager/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
----
+複数のターミナルを 1 つのウィンドウでまとめて扱う、Rust 製のデスクトップアプリです。
+ターミナルを一覧から選んで操作したり、タイル状に並べて同時に眺めたり、選んだターミナルにまとめてコマンドを送ったりできます。macOS と Linux で動きます。
 
-複数のターミナルを 1 つのウィンドウでまとめて扱う、Rust 製のデスクトップアプリです (egui + portable-pty + vt100)。
+A Rust desktop app for managing many terminals in one window: a list view and a tile view,
+broadcast commands to selected terminals, a green-on-black theme, and startup directories.
+On macOS it can also show and send to your existing Terminal.app tabs.
 
-## モード
+![タイルモード](docs/tile.png)
 
-- **☰ リスト**: 左側にターミナルを縦に並べて表示します。各項目には最後の数行がプレビューされます。クリックで選ぶと、右側に大きく表示されて操作できます。名前はダブルクリックで変更できます。
-- **▦ タイル**: すべてのターミナルをウィンドウ内にタイル状に並べて表示します。各タイルでそのまま操作できます。「拡大」でリストモードの拡大表示に切り替わります。
+## 特長
 
-ターミナルは黒背景・緑文字です。上部の「緑一色」をオンにすると (最初からオン)、Claude Code などのアプリが指定する色も明るさだけ残して緑系に変換します。
+- **2 つの表示モード**: 一覧から選んで大きく表示する「リスト」と、全部を並べる「タイル」
+- **一括送信**: 選択中・チェックしたもの・すべてのターミナルに、まとめてコマンドを送れる
+- **遅延なし**: アプリ内のターミナルは、出力が届いた瞬間に描き直す
+- **黒背景・緑文字**: 「緑一色」モードなら、アプリ (Claude Code など) が指定する色も緑系にそろえる
+- **起動時に開くディレクトリ**: ★ で登録したディレクトリで、次回の起動時にターミナルを開く
+- **Terminal.app 連携 (macOS)**: すでに開いている Terminal.app のタブも一覧に並べて、そこへ送れる
+- 日本語の表示と入力、256 色 / トゥルーカラー、スクロールバック (5000 行)
 
-ターミナルの画面をクリックすると、キーボード入力がそのターミナルに送られます (日本語入力・貼り付け・Ctrl+C なども使えます)。マウスホイールで過去の出力をさかのぼれます。
+## インストール
 
-## 既存の Terminal.app のタブ
+Rust 1.88 以降が必要です ([rustup](https://rustup.rs/) で入れられます)。
+
+```sh
+git clone https://github.com/yuki5155/terminal-manager.git
+cd terminal-manager
+cargo run --release
+```
+
+### Linux
+
+ビルドに次のパッケージが必要です (Debian / Ubuntu の場合)。
+
+```sh
+sudo apt install build-essential libxkbcommon-dev libwayland-dev libx11-dev
+# 日本語を表示する場合 (おすすめ)
+sudo apt install fonts-noto-cjk fonts-dejavu-core
+```
+
+X11 と Wayland のどちらでも動きます。
+
+## 使い方
+
+### リストモード
+
+![リストモード](docs/list.png)
+
+左側にターミナルが縦に並び、各項目には最後の数行が表示されます。クリックで選ぶと右側に大きく表示され、そのまま操作できます。名前はダブルクリックで変更できます。
+
+### タイルモード
+
+すべてのターミナルをウィンドウ内に並べて表示します。各タイルでそのまま操作でき、「拡大」でリストモードの大きな表示に切り替わります。
+
+### ターミナルの操作
+
+- 画面をクリックすると、キーボード入力がそのターミナルに送られます (日本語入力・貼り付け・Ctrl+C なども使えます)
+- マウスホイールで過去の出力をさかのぼれます。何か入力すると最新の画面に戻ります
+- 上部の「＋ 新しいターミナル」で増やし、各ターミナルの「×」で閉じます
+
+### 送信バー (画面下部)
+
+入力したコマンドを、まとめて複数のターミナルに送れます。
+
+- 送信先は 3 種類: **選択中のターミナル** / **チェックしたターミナル** (各項目のチェックボックス) / **すべてのターミナル**
+- 「末尾で Enter」をオンにすると、送ったコマンドがそのまま実行されます
+- ↑↓ キーで送信履歴を呼び出せます
+- 「Ctrl+C」ボタンで、送信先にまとめて割り込みを送れます
+
+### 起動時に開くディレクトリ
+
+各ターミナルの **★** を押すと、そのターミナルが今いるディレクトリを登録します。次にアプリを起動すると、登録した順に、そのディレクトリでターミナルが開きます。
+
+- 上部の「★ 起動時に開く (N)」で、登録の確認・削除と、今すぐ開くことができます
+- 登録がなければ、ホームでターミナルを 1 つ開きます
+- Terminal.app のタブを登録すると、次回はアプリ内のターミナルとして開きます。引き継ぐのはディレクトリと名前だけで、動いていたコマンドや画面の履歴は引き継ぎません
+
+### 緑一色モード
+
+ターミナルは黒背景・緑文字です。上部の「緑一色」がオン (最初からオン) だと、アプリが指定する色も、明るさだけ残して緑系に変換します。オフにすると、アプリが指定した色のまま表示します。
+
+### Terminal.app 連携 (macOS のみ)
 
 上部の「Terminal.app のタブも表示」がオン (最初からオン) だと、すでに開いている Terminal.app のタブも、リストとタイルの両方に並びます。
 
 - 画面の中身は約 1.5 秒ごとに取得して、読み取り専用で表示します
 - 送信バーから、アプリ内のターミナルと同じようにコマンドを送れます (AppleScript の `do script` を使用)
 - 「↗」で、そのタブを Terminal.app で手前に表示します
-- Terminal.app の仕組み上、外部のタブには **Enter 付きのテキストしか送れません**。「末尾で Enter」がオフのときや Ctrl+C は、外部のタブには送りません
+- Terminal.app の仕組み上、**Enter 付きのテキストしか送れません**。「末尾で Enter」がオフのときと Ctrl+C は、Terminal.app のタブには送りません
 - 初回は macOS が「Terminal.app の操作を許可するか」を確認してきます。拒否した場合は、システム設定 → プライバシーとセキュリティ → オートメーション で許可してください
 
-## 起動時に開くターミナルの登録
+## 設定ファイル
 
-各ターミナル (アプリ内・Terminal.app のタブとも) の **★** ボタンで、そのターミナルが今いるディレクトリを登録できます。次にアプリを起動すると、登録したディレクトリでアプリ内のターミナルが開きます。
+起動時に開くディレクトリは、1 行に「名前<TAB>ディレクトリ」の形で保存されます。
 
-- Terminal.app のタブを登録しても、次回は**アプリ内のターミナル**として開きます (遅延なしで操作できます)。引き継ぐのはディレクトリと名前だけで、動いていたコマンドや画面の履歴は引き継ぎません
-- Claude Code などが動いているタブは、そのコマンドのディレクトリを登録します
-- 上部の「★ 起動時に開く (N)」で、登録の一覧の確認・削除、今すぐ開くことができます
-- 登録内容は macOS では `~/Library/Application Support/terminal-manager/startup.tsv`、Linux では `~/.config/terminal-manager/startup.tsv` に保存されます (1 行に「名前<TAB>ディレクトリ」)
-- 登録がなければ、これまでどおりホームでターミナルを 1 つ開きます
+| OS | 場所 |
+| --- | --- |
+| macOS | `~/Library/Application Support/terminal-manager/startup.tsv` |
+| Linux | `$XDG_CONFIG_HOME/terminal-manager/startup.tsv` (未設定なら `~/.config/terminal-manager/startup.tsv`) |
 
-## 送信バー (画面下部)
+## OS ごとの違い
 
-入力したコマンドを、まとめて複数のターミナルに送れます。
+| | macOS | Linux |
+| --- | --- | --- |
+| シェル | `$SHELL` (なければ zsh) | `$SHELL` (なければ bash) |
+| フォント | Menlo、ヒラギノ角ゴシック | DejaVu Sans Mono、Noto Sans CJK など |
+| 貼り付け | Cmd+V | Ctrl+V (Ctrl+C / Ctrl+X はそのままターミナルに送られます) |
+| Terminal.app 連携 | ○ | なし |
 
-- 送信先は 3 種類から選べます: **選択中のターミナル** / **チェックしたターミナル** (各項目のチェックボックス) / **すべてのターミナル**
-- 「末尾で Enter」をオンにすると、送信後にコマンドが実行されます
-- ↑↓ キーで送信履歴を呼び出せます
-- 「Ctrl+C」ボタンで、送信先にまとめて割り込みを送れます
+フォントが見つからない場合は、egui の標準フォントで表示します。
 
-## 対応 OS
+## 制限事項
 
-- **macOS**: すべての機能が使えます
-- **Linux** (X11 / Wayland): Terminal.app 連携以外のすべての機能が使えます
+- 画面の文字をマウスで選んでコピーすることは、まだできません
+- マウス操作 (クリックやホイール) を、ターミナル内のアプリ (vim など) には送りません
+- Windows には対応していません
 
-## ビルドと起動
-
-```sh
-cargo run --release
-```
-
-Linux では、ビルドに次のパッケージが必要です (Debian / Ubuntu の場合):
+## 開発
 
 ```sh
-sudo apt install build-essential libxkbcommon-dev libwayland-dev libx11-dev
-# 日本語の表示用 (おすすめ)
-sudo apt install fonts-noto-cjk fonts-dejavu-core
+cargo test                   # テスト
+cargo clippy -- -D warnings  # lint
+cargo fmt                    # 整形
 ```
 
-フォントは、macOS では Menlo とヒラギノ角ゴシック、Linux では DejaVu Sans Mono と Noto Sans CJK などを探して読み込みます (見つからない場合は egui の標準フォントを使います)。
+push と pull request のたびに、GitHub Actions が macOS と Linux でこれらを実行します。
 
-Linux では Ctrl+C / Ctrl+X はそのままターミナルに送られます。Ctrl+V は貼り付けになります。
+### 動作確認用デモ
+
+```sh
+TM_DEMO_DIR=/tmp/tm cargo run
+```
+
+ターミナルを開いてコマンドを送り、リスト / タイル両モードの画面を `/tmp/tm/list.png`、`/tmp/tm/tile.png` に保存して終了します。`TM_DEMO_CMD="コマンド"` を付けると、1 つ目のターミナルでそのコマンドも実行します。
 
 ### Linux 版の確認 (Docker)
 
 ```sh
 docker build -f Dockerfile.linux -t terminal-manager-linux .
 docker run --rm -v "$PWD":/app -v "$PWD/out":/out terminal-manager-linux \
-  bash -c 'cargo test && TM_DEMO_DIR=/out xvfb-run -a ./target/debug/terminal-manager'
+  bash -c 'cargo test && cargo build && TM_DEMO_DIR=/out xvfb-run -a ./target/debug/terminal-manager'
 ```
 
 仮想ディスプレイ (Xvfb) の上でデモを動かし、`out/list.png` と `out/tile.png` に画面を保存します。
 
-## 動作確認用デモ
+### 構成
 
-```sh
-TM_DEMO_DIR=/tmp/tm cargo run
-```
+| ファイル | 内容 |
+| --- | --- |
+| `src/app.rs` | 画面全体 (リスト / タイル、送信バー、登録メニュー) |
+| `src/session.rs` | 疑似端末とシェル、画面の状態 |
+| `src/term_view.rs` | ターミナル画面の描画とキー入力 |
+| `src/input.rs` | キー入力を端末に送るバイト列に変換 |
+| `src/external.rs` | Terminal.app との連携 (AppleScript) |
+| `src/startup.rs` | 起動時に開くディレクトリの保存、現在のディレクトリの取得 |
+| `src/demo.rs` | 動作確認用のデモとスクリーンショット |
 
-`TM_DEMO_CMD="claude"` を付けると 1 つ目のターミナルでそのコマンドを実行します。ターミナルを開いてコマンドを送り、リスト / タイル両モードの画面を `list.png` / `tile.png` に保存して終了します。
-
-## テスト
-
-```sh
-cargo test
-```
+[egui](https://github.com/emilk/egui) (GUI)、[portable-pty](https://github.com/wezterm/wezterm/tree/main/pty) (疑似端末)、[vt100](https://github.com/doy/vt100-rust) (端末エミュレーション) を使っています。
 
 ## ライセンス
 
