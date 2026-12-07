@@ -2,7 +2,11 @@
 
 use egui::{Color32, FontId, Frame, Margin, RichText, Stroke};
 
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+
 use crate::demo::{self, Demo};
+use crate::external::{self, ExternalTab};
 use crate::session::{Session, SessionId};
 use crate::term_view;
 
@@ -52,10 +56,22 @@ pub struct App {
     demo: Option<Demo>,
     /// すべての色を緑系に変換する
     mono_green: bool,
+    /// 既存の Terminal.app のタブ
+    watcher: external::Watcher,
+    show_external: bool,
+    ext_tabs: Vec<ExternalTab>,
+    ext_error: Option<String>,
+    /// 一括送信の対象としてチェックされた外部タブ (tty)
+    ext_checked: HashSet<String>,
+    /// リストモードで選択中の外部タブ (tty)。`active` とどちらか一方だけが Some になる
+    active_ext: Option<String>,
+    /// 外部タブへの送信はスレッドで行うので、結果をここで受け取る
+    ext_send_error: Arc<Mutex<Option<String>>>,
 }
 
 impl App {
     pub fn new(ctx: egui::Context) -> Self {
+        let ctx_for_watcher = ctx.clone();
         let mut app = Self {
             ctx,
             sessions: Vec::new(),
@@ -71,6 +87,13 @@ impl App {
             status: None,
             demo: Demo::from_env(),
             mono_green: true,
+            watcher: external::Watcher::start(ctx_for_watcher),
+            show_external: true,
+            ext_tabs: Vec::new(),
+            ext_error: None,
+            ext_checked: HashSet::new(),
+            active_ext: None,
+            ext_send_error: Arc::new(Mutex::new(None)),
         };
         app.new_session();
         app
@@ -82,7 +105,7 @@ impl App {
         match Session::spawn(id, format!("ターミナル {id}"), self.ctx.clone()) {
             Ok(s) => {
                 self.sessions.push(s);
-                self.active = Some(id);
+                self.select_internal(id);
             }
             Err(e) => self.status = Some(format!("起動に失敗しました: {e:#}")),
         }
@@ -99,8 +122,20 @@ impl App {
         }
     }
 
-    fn targets(&self) -> Vec<SessionId> {
-        self.sessions
+    fn select_internal(&mut self, id: SessionId) {
+        self.active = Some(id);
+        self.active_ext = None;
+    }
+
+    fn select_external(&mut self, tty: String) {
+        self.active_ext = Some(tty);
+        self.active = None;
+    }
+
+    /// 送信先: (アプリ内のターミナル, 外部タブの tty)
+    fn targets(&self) -> (Vec<SessionId>, Vec<String>) {
+        let internal = self
+            .sessions
             .iter()
             .filter(|s| match self.send_target {
                 SendTarget::Active => Some(s.id) == self.active,
@@ -108,12 +143,23 @@ impl App {
                 SendTarget::All => true,
             })
             .map(|s| s.id)
-            .collect()
+            .collect();
+        let external = self
+            .ext_tabs
+            .iter()
+            .filter(|t| match self.send_target {
+                SendTarget::Active => self.active_ext.as_ref() == Some(&t.tty),
+                SendTarget::Checked => self.ext_checked.contains(&t.tty),
+                SendTarget::All => true,
+            })
+            .map(|t| t.tty.clone())
+            .collect();
+        (internal, external)
     }
 
     fn send(&mut self, bytes: Option<&[u8]>) {
-        let targets = self.targets();
-        if targets.is_empty() {
+        let (targets, ext_targets) = self.targets();
+        if targets.is_empty() && ext_targets.is_empty() {
             self.status = Some("送信先がありません".into());
             return;
         }
@@ -123,6 +169,28 @@ impl App {
                 None => s.send_text(&self.send_text, self.send_enter),
             }
         }
+        // Terminal.app のタブには「Enter 付きのテキスト」しか送れない
+        let mut skipped = 0;
+        let mut ext_sent = 0;
+        if !ext_targets.is_empty() {
+            if bytes.is_some() || !self.send_enter {
+                skipped = ext_targets.len();
+            } else {
+                *self.ext_send_error.lock().unwrap() = None;
+                for tty in ext_targets {
+                    let text = self.send_text.clone();
+                    let err = Arc::clone(&self.ext_send_error);
+                    let ctx = self.ctx.clone();
+                    std::thread::spawn(move || {
+                        if let Err(e) = external::send(&tty, &text) {
+                            *err.lock().unwrap() = Some(format!("{e:#}"));
+                            ctx.request_repaint();
+                        }
+                    });
+                    ext_sent += 1;
+                }
+            }
+        }
         if bytes.is_none() {
             if !self.send_text.is_empty() && self.history.last() != Some(&self.send_text) {
                 self.history.push(self.send_text.clone());
@@ -130,7 +198,13 @@ impl App {
             self.send_text.clear();
             self.history_pos = None;
         }
-        self.status = Some(format!("{} 個のターミナルに送信しました", targets.len()));
+        let mut msg = format!("{} 個のターミナルに送信しました", targets.len() + ext_sent);
+        if skipped > 0 {
+            msg += &format!(
+                " ({skipped} 個の Terminal.app のタブは、Enter 付きのテキストしか送れないため送っていません)"
+            );
+        }
+        self.status = Some(msg);
     }
 
     // ---------------------------------------------------------------- 上部バー
@@ -148,6 +222,15 @@ impl App {
             ui.separator();
             ui.checkbox(&mut self.mono_green, "緑一色")
                 .on_hover_text("Claude Code などが指定する色も含めて、すべて緑系で表示します");
+            if ui
+                .checkbox(&mut self.show_external, "Terminal.app のタブも表示")
+                .on_hover_text("すでに開いている Terminal.app のタブを一覧に加え、送信先にできるようにします")
+                .changed()
+            {
+                self.watcher
+                    .enabled
+                    .store(self.show_external, std::sync::atomic::Ordering::Relaxed);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{} 個", self.sessions.len()))
@@ -170,13 +253,18 @@ impl App {
                         ui.selectable_value(&mut self.send_target, t, t.label());
                     }
                 });
-            let n = self.targets().len();
+            let n = {
+                let (a, b) = self.targets();
+                a.len() + b.len()
+            };
             ui.label(RichText::new(format!("({n} 個)")).color(ui.visuals().weak_text_color()));
             ui.checkbox(&mut self.send_enter, "末尾で Enter");
             if ui.button("Ctrl+C").on_hover_text("送信先に割り込み (Ctrl+C) を送る").clicked() {
                 self.send(Some(&[0x03]));
             }
-            if let Some(msg) = &self.status {
+            if let Some(e) = self.ext_send_error.lock().unwrap().as_ref() {
+                ui.label(RichText::new(e).color(Color32::LIGHT_RED));
+            } else if let Some(msg) = &self.status {
                 ui.label(RichText::new(msg).color(ui.visuals().weak_text_color()));
             }
         });
@@ -238,6 +326,7 @@ impl App {
             .size_range(220.0..=600.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.label(RichText::new("このアプリのターミナル").small().weak());
                     let mut close = None;
                     let ids: Vec<SessionId> = self.sessions.iter().map(|s| s.id).collect();
                     for id in ids {
@@ -252,10 +341,49 @@ impl App {
                     if ui.button("＋ 新しいターミナル").clicked() {
                         self.new_session();
                     }
+
+                    if self.show_external {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Terminal.app のタブ").small().weak());
+                        if let Some(e) = &self.ext_error {
+                            ui.label(RichText::new(e).small().color(Color32::LIGHT_RED));
+                        } else if self.ext_tabs.is_empty() {
+                            ui.label(RichText::new("開いているタブはありません").small().weak());
+                        }
+                        for i in 0..self.ext_tabs.len() {
+                            self.external_card(ui, i);
+                            ui.add_space(6.0);
+                        }
+                    }
                 });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            if let Some(tty) = self.active_ext.clone() {
+                match self.ext_tabs.iter().find(|t| t.tty == tty) {
+                    Some(tab) => {
+                        let tab = tab.clone();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tab.display_name()).strong());
+                            ui.label(
+                                RichText::new("Terminal.app (表示のみ・送信バーから送れます)")
+                                    .small()
+                                    .weak(),
+                            );
+                            if ui.small_button("↗ Terminal.app で開く").clicked() {
+                                let _ = external::focus(&tab.tty);
+                            }
+                        });
+                        term_view::show_text(ui, &tab.contents);
+                    }
+                    None => {
+                        ui.centered_and_justified(|ui| {
+                            ui.label("このタブは閉じられました。");
+                        });
+                    }
+                }
+                return;
+            }
             let active = self.active;
             match self.sessions.iter_mut().find(|s| Some(s.id) == active) {
                 Some(s) => {
@@ -269,11 +397,105 @@ impl App {
                 }
                 None => {
                     ui.centered_and_justified(|ui| {
-                        ui.label("ターミナルがありません。「＋ 新しいターミナル」で作成してください。");
+                        ui.label("左の一覧からターミナルを選んでください。");
                     });
                 }
             }
         });
+    }
+
+    fn card_frame(ui: &egui::Ui, is_active: bool) -> Frame {
+        let stroke = if is_active {
+            Stroke::new(1.5, ACCENT)
+        } else {
+            Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
+        };
+        Frame::group(ui.style())
+            .stroke(stroke)
+            .inner_margin(Margin::same(8))
+            .fill(if is_active {
+                ui.visuals().selection.bg_fill.gamma_multiply(0.25)
+            } else {
+                ui.visuals().faint_bg_color
+            })
+    }
+
+    /// プレビュー。1 行ずつ、はみ出す分は「…」で切って表示する。
+    fn preview_label(ui: &mut egui::Ui, lines: Vec<String>) {
+        let lines = if lines.is_empty() { vec![" ".to_string()] } else { lines };
+        for line in lines {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(line)
+                        .font(FontId::monospace(11.0))
+                        .color(ui.visuals().weak_text_color()),
+                )
+                .truncate(),
+            );
+        }
+    }
+
+    /// 右側のボタン類の幅 `reserve` を残して、名前を「…」で切って表示する。
+    fn title_label(ui: &mut egui::Ui, text: String, reserve: f32) -> egui::Response {
+        let width = (ui.available_width() - reserve).max(40.0);
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            ui.add(
+                egui::Label::new(RichText::new(text).strong())
+                    .truncate()
+                    .sense(egui::Sense::click()),
+            )
+        })
+        .inner
+    }
+
+    /// Terminal.app のタブの一覧項目。
+    fn external_card(&mut self, ui: &mut egui::Ui, i: usize) {
+        let tab = self.ext_tabs[i].clone();
+        let is_active = self.active_ext.as_ref() == Some(&tab.tty);
+        let resp = Self::card_frame(ui, is_active)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    self.ext_checkbox(ui, &tab.tty);
+                    let r = Self::title_label(ui, tab.display_name(), 100.0)
+                        .on_hover_text(tab.display_name());
+                    if r.clicked() {
+                        self.select_external(tab.tty.clone());
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("↗").on_hover_text("Terminal.app で開く").clicked() {
+                            let _ = external::focus(&tab.tty);
+                        }
+                        let (txt, color) = if tab.busy {
+                            ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
+                        } else {
+                            ("待機中", ui.visuals().weak_text_color())
+                        };
+                        ui.label(RichText::new(txt).small().color(color));
+                    });
+                });
+                Self::preview_label(ui, tab.preview_lines(3));
+            })
+            .response;
+        if resp.interact(egui::Sense::click()).clicked() {
+            self.select_external(tab.tty);
+        }
+    }
+
+    fn ext_checkbox(&mut self, ui: &mut egui::Ui, tty: &str) {
+        let mut checked = self.ext_checked.contains(tty);
+        if ui
+            .checkbox(&mut checked, "")
+            .on_hover_text("チェックすると一括送信の対象になります")
+            .changed()
+        {
+            if checked {
+                self.ext_checked.insert(tty.to_string());
+            } else {
+                self.ext_checked.remove(tty);
+            }
+        }
     }
 
     /// 一覧の 1 項目。閉じるボタンが押されたら true。
@@ -284,20 +506,7 @@ impl App {
         let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
             return false;
         };
-
-        let stroke = if is_active {
-            Stroke::new(1.5, ACCENT)
-        } else {
-            Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color)
-        };
-        let frame = Frame::group(ui.style())
-            .stroke(stroke)
-            .inner_margin(Margin::same(8))
-            .fill(if is_active {
-                ui.visuals().selection.bg_fill.gamma_multiply(0.25)
-            } else {
-                ui.visuals().faint_bg_color
-            });
+        let frame = Self::card_frame(ui, is_active);
 
         let resp = frame
             .show(ui, |ui| {
@@ -320,20 +529,7 @@ impl App {
                         ui.label(RichText::new(txt).small().color(color));
                     });
                 });
-                let preview = self.sessions[idx].preview_lines(3);
-                let text = if preview.is_empty() {
-                    " ".to_string()
-                } else {
-                    preview.join("\n")
-                };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(text)
-                            .font(FontId::monospace(11.0))
-                            .color(ui.visuals().weak_text_color()),
-                    )
-                    .truncate(),
-                );
+                Self::preview_label(ui, self.sessions[idx].preview_lines(3));
             })
             .response;
 
@@ -341,7 +537,7 @@ impl App {
             select = true;
         }
         if select {
-            self.active = Some(id);
+            self.select_internal(id);
         }
         close
     }
@@ -372,7 +568,7 @@ impl App {
             .add(egui::Label::new(RichText::new(&name).strong()).sense(egui::Sense::click()))
             .on_hover_text("クリックで選択 / ダブルクリックで名前を変更");
         if r.clicked() {
-            self.active = Some(id);
+            self.select_internal(id);
         }
         if r.double_clicked() {
             self.renaming = Some((id, name));
@@ -384,7 +580,9 @@ impl App {
 
     fn tile_mode(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            let n = self.sessions.len();
+            let n_int = self.sessions.len();
+            let n_ext = if self.show_external { self.ext_tabs.len() } else { 0 };
+            let n = n_int + n_ext;
             if n == 0 {
                 ui.centered_and_justified(|ui| {
                     ui.label("ターミナルがありません。「＋ 新しいターミナル」で作成してください。");
@@ -400,11 +598,16 @@ impl App {
 
             let mut close = None;
             let mut zoom = None;
+            let mut zoom_ext = None;
             for i in 0..n {
                 let (r, c) = (i / cols, i % cols);
                 let min = area.min + egui::vec2(c as f32 * (w + gap), r as f32 * (h + gap));
                 let cell = egui::Rect::from_min_size(min, egui::vec2(w, h));
-                let is_active = self.active == Some(self.sessions[i].id);
+                let is_active = if i < n_int {
+                    self.active == Some(self.sessions[i].id)
+                } else {
+                    self.active_ext.as_ref() == Some(&self.ext_tabs[i - n_int].tty)
+                };
 
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(cell));
                 let stroke = if is_active {
@@ -417,6 +620,38 @@ impl App {
                     .inner_margin(Margin::same(2))
                     .show(&mut child, |ui| {
                         ui.set_min_size(ui.available_size());
+                        if i >= n_int {
+                            let tab = self.ext_tabs[i - n_int].clone();
+                            ui.horizontal(|ui| {
+                                self.ext_checkbox(ui, &tab.tty);
+                                Self::title_label(ui, tab.display_name(), 70.0)
+                                    .on_hover_text(tab.display_name());
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .small_button("↗")
+                                            .on_hover_text("Terminal.app で開く")
+                                            .clicked()
+                                        {
+                                            let _ = external::focus(&tab.tty);
+                                        }
+                                        if ui
+                                            .small_button("⛶")
+                                            .on_hover_text("リストモードで大きく表示")
+                                            .clicked()
+                                        {
+                                            zoom_ext = Some(tab.tty.clone());
+                                        }
+                                    },
+                                );
+                            });
+                            if term_view::show_text(ui, &tab.contents).clicked() {
+                                self.active_ext = Some(tab.tty.clone());
+                                self.active = None;
+                            }
+                            return;
+                        }
                         let s = &mut self.sessions[i];
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut s.checked, "")
@@ -444,11 +679,16 @@ impl App {
                         let resp = term_view::show(ui, s, self.mono_green);
                         if resp.clicked() || resp.has_focus() {
                             self.active = Some(s.id);
+                            self.active_ext = None;
                         }
                     });
             }
             if let Some(id) = zoom {
-                self.active = Some(id);
+                self.select_internal(id);
+                self.mode = Mode::List;
+            }
+            if let Some(tty) = zoom_ext {
+                self.select_external(tty);
                 self.mode = Mode::List;
             }
             if let Some(id) = close {
@@ -531,6 +771,14 @@ fn demo_wait() -> f64 {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.show_external {
+            let snap = self.watcher.snapshot.lock().unwrap();
+            self.ext_tabs = snap.tabs.clone();
+            self.ext_error = snap.error.clone();
+        } else {
+            self.ext_tabs.clear();
+            self.ext_error = None;
+        }
         self.run_demo(ui);
         egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("send_bar").show(ui, |ui| self.send_bar(ui));

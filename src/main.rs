@@ -1,5 +1,6 @@
 mod app;
 mod demo;
+mod external;
 mod input;
 mod session;
 mod term_view;

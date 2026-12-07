@@ -224,6 +224,26 @@ fn paint(
     });
 }
 
+/// 外部ターミナル (Terminal.app) の画面の文字を、読み取り専用で表示する。下端に合わせて収まる行だけ描く。
+pub fn show_text(ui: &mut Ui, text: &str) -> Response {
+    let rect = ui.available_rect_before_wrap();
+    let response = ui.allocate_rect(rect, Sense::click());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::ZERO, DEFAULT_BG);
+
+    let font = FontId::new(FONT_SIZE, FontFamily::Monospace);
+    let ch = ui.fonts_mut(|f| f.row_height(&font));
+    let inner = rect.shrink(4.0);
+    let max_rows = (inner.height() / ch).floor().max(1.0) as usize;
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_rows);
+    for (i, line) in lines[start..].iter().enumerate() {
+        let pos = Pos2::new(inner.min.x, inner.min.y + i as f32 * ch);
+        painter.text(pos, egui::Align2::LEFT_TOP, *line, font.clone(), DEFAULT_FG);
+    }
+    response
+}
+
 fn cell_colors(cell: &vt100::Cell, mono: bool) -> (Color32, Color32) {
     let mut fg = to_color32(cell.fgcolor(), DEFAULT_FG, cell.bold());
     let mut bg = to_color32(cell.bgcolor(), DEFAULT_BG, false);
