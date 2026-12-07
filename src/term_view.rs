@@ -14,7 +14,8 @@ pub const DEFAULT_BG: Color32 = Color32::BLACK;
 const CURSOR: Color32 = Color32::from_rgb(0x33, 0xff, 0x33);
 
 /// `session` を `ui` の残りの領域いっぱいに描く。クリックするとキーボード入力を受け付ける。
-pub fn show(ui: &mut Ui, session: &mut Session) -> Response {
+/// `mono` が true なら、すべての色を明るさだけ残して緑系に変換する。
+pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     let rect = ui.available_rect_before_wrap();
     let id = ui.scope_id().with(("terminal", session.id));
     let response = ui.interact(rect, id, Sense::click());
@@ -70,7 +71,7 @@ pub fn show(ui: &mut Ui, session: &mut Session) -> Response {
         handle_input(ui, session, rect, inner.min, cw, ch);
     }
 
-    paint(ui, session, rect, inner.min, cw, ch, &font, focused);
+    paint(ui, session, rect, inner.min, cw, ch, &font, focused, mono);
     response
 }
 
@@ -129,6 +130,7 @@ fn paint(
     ch: f32,
     font: &FontId,
     focused: bool,
+    mono: bool,
 ) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::ZERO, DEFAULT_BG);
@@ -159,7 +161,7 @@ fn paint(
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let (fg, bg) = cell_colors(cell);
+                let (fg, bg) = cell_colors(cell, mono);
                 let width = if cell.is_wide() { 2.0 } else { 1.0 };
                 if bg != DEFAULT_BG {
                     let r = Rect::from_min_size(
@@ -222,9 +224,16 @@ fn paint(
     });
 }
 
-fn cell_colors(cell: &vt100::Cell) -> (Color32, Color32) {
+fn cell_colors(cell: &vt100::Cell, mono: bool) -> (Color32, Color32) {
     let mut fg = to_color32(cell.fgcolor(), DEFAULT_FG, cell.bold());
     let mut bg = to_color32(cell.bgcolor(), DEFAULT_BG, false);
+    if mono {
+        // 文字は暗い色でも読めるように下限を設け、背景は明るさに応じた濃さの緑にする
+        fg = green_shade(fg, 90.0, 255.0);
+        if bg != DEFAULT_BG {
+            bg = green_shade(bg, 0.0, 220.0);
+        }
+    }
     if cell.inverse() {
         std::mem::swap(&mut fg, &mut bg);
     }
@@ -232,6 +241,13 @@ fn cell_colors(cell: &vt100::Cell) -> (Color32, Color32) {
         fg = fg.gamma_multiply(0.6);
     }
     (fg, bg)
+}
+
+/// 色の明るさを保ったまま緑系に変換する。明るさ 0〜1 を緑の強さ `min`〜`max` に割り当てる。
+fn green_shade(c: Color32, min: f32, max: f32) -> Color32 {
+    let l = (0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32) / 255.0;
+    let g = min + (max - min) * l;
+    Color32::from_rgb((g * 0.2) as u8, g as u8, (g * 0.2) as u8)
 }
 
 fn to_color32(c: vt100::Color, default: Color32, bold: bool) -> Color32 {
@@ -280,5 +296,25 @@ fn indexed(i: u8) -> Color32 {
             let v = 8 + (i - 232) * 10;
             Color32::from_rgb(v, v, v)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn green_shade_keeps_brightness_order() {
+        let dark = green_shade(Color32::from_rgb(0x20, 0x20, 0x20), 90.0, 255.0);
+        let light = green_shade(Color32::WHITE, 90.0, 255.0);
+        assert!(dark.g() < light.g());
+        assert_eq!(light.g(), 255);
+        assert!(dark.r() < dark.g() && dark.b() < dark.g());
+    }
+
+    #[test]
+    fn green_shade_maps_orange_to_green() {
+        let c = green_shade(Color32::from_rgb(0xff, 0x99, 0x33), 90.0, 255.0);
+        assert!(c.g() > c.r() && c.g() > c.b());
     }
 }

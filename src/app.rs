@@ -50,6 +50,8 @@ pub struct App {
     renaming: Option<(SessionId, String)>,
     status: Option<String>,
     demo: Option<Demo>,
+    /// すべての色を緑系に変換する
+    mono_green: bool,
 }
 
 impl App {
@@ -68,6 +70,7 @@ impl App {
             renaming: None,
             status: None,
             demo: Demo::from_env(),
+            mono_green: true,
         };
         app.new_session();
         app
@@ -142,6 +145,9 @@ impl App {
             if ui.button("＋ 新しいターミナル").clicked() {
                 self.new_session();
             }
+            ui.separator();
+            ui.checkbox(&mut self.mono_green, "緑一色")
+                .on_hover_text("Claude Code などが指定する色も含めて、すべて緑系で表示します");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{} 個", self.sessions.len()))
@@ -259,7 +265,7 @@ impl App {
                             ui.label(RichText::new("終了しました").color(Color32::LIGHT_RED));
                         }
                     });
-                    term_view::show(ui, s);
+                    term_view::show(ui, s, self.mono_green);
                 }
                 None => {
                     ui.centered_and_justified(|ui| {
@@ -435,7 +441,7 @@ impl App {
                                 },
                             );
                         });
-                        let resp = term_view::show(ui, s);
+                        let resp = term_view::show(ui, s, self.mono_green);
                         if resp.clicked() || resp.has_focus() {
                             self.active = Some(s.id);
                         }
