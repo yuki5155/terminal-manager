@@ -1,5 +1,11 @@
 # Terminal Manager
 
+A Rust desktop app (egui + portable-pty + vt100) for managing many terminals in one window.
+List view / tile view, broadcast commands to selected terminals, a green-on-black theme,
+startup directories, and (on macOS) existing Terminal.app tabs. Works on macOS and Linux.
+
+---
+
 複数のターミナルを 1 つのウィンドウでまとめて扱う、Rust 製のデスクトップアプリです (egui + portable-pty + vt100)。
 
 ## モード
@@ -86,3 +92,7 @@ TM_DEMO_DIR=/tmp/tm cargo run
 ```sh
 cargo test
 ```
+
+## ライセンス
+
+[MIT](LICENSE)
