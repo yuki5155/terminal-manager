@@ -475,6 +475,10 @@ impl App {
                 for (s, c) in self.sessions.iter_mut().zip(cmds) {
                     s.send_text(c, true);
                 }
+                // TM_DEMO_CMD があれば、1 つ目のターミナルではそのコマンドを実行する
+                if let Ok(cmd) = std::env::var("TM_DEMO_CMD") {
+                    self.sessions[0].send_text(&cmd, true);
+                }
                 self.sessions[0].checked = true;
                 self.sessions[2].checked = true;
                 self.send_target = SendTarget::Checked;
@@ -484,7 +488,7 @@ impl App {
                 self.active = Some(self.sessions[0].id);
                 true
             }
-            2 if elapsed > 1.5 => {
+            2 if elapsed > demo_wait() => {
                 demo::request_screenshot(ui.ctx(), dir.join("list.png"));
                 true
             }
@@ -493,7 +497,7 @@ impl App {
                 self.new_session();
                 true
             }
-            4 if elapsed > 1.5 => {
+            4 if elapsed > demo_wait() => {
                 demo::request_screenshot(ui.ctx(), dir.join("tile.png"));
                 true
             }
@@ -507,6 +511,15 @@ impl App {
             d.step += 1;
             d.step_started = now;
         }
+    }
+}
+
+/// TM_DEMO_CMD 指定時は起動に時間がかかるので長めに待つ
+fn demo_wait() -> f64 {
+    if std::env::var_os("TM_DEMO_CMD").is_some() {
+        6.0
+    } else {
+        1.5
     }
 }
 
