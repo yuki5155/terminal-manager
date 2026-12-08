@@ -1,6 +1,7 @@
 //! 起動時に開くターミナルの登録と、ターミナルの現在のディレクトリの取得。
 //!
-//! 登録内容は「名前<TAB>ディレクトリ」の形で 1 行ずつ、次のファイルに保存する。
+//! 登録内容は「名前<TAB>ディレクトリ<TAB>オプション」の形で 1 行ずつ、次のファイルに保存する。
+//! オプションは Claude Code を自動で起動するかどうかなどを、カンマ区切りで書く (例: `claude,auto,remote`)。
 //! - macOS: `~/Library/Application Support/terminal-manager/startup.tsv`
 //! - Linux: `$XDG_CONFIG_HOME/terminal-manager/startup.tsv` (未設定なら `~/.config/...`)
 
@@ -13,6 +14,100 @@ use anyhow::{Context as _, Result, bail};
 pub struct StartupEntry {
     pub name: String,
     pub dir: PathBuf,
+    pub claude: ClaudeOptions,
+}
+
+impl StartupEntry {
+    pub fn new(name: String, dir: PathBuf) -> Self {
+        Self {
+            name,
+            dir,
+            claude: ClaudeOptions::default(),
+        }
+    }
+
+    /// 同じ名前・同じディレクトリの登録か (オプションの違いは問わない)。
+    pub fn same_place(&self, other: &Self) -> bool {
+        self.name == other.name && self.dir == other.dir
+    }
+
+    /// ターミナルを開いたあとに実行するコマンド (Claude Code を起動しない設定なら None)。
+    pub fn startup_command(&self) -> Option<String> {
+        self.claude.command(&self.name)
+    }
+}
+
+/// 起動時に Claude Code を自動で起動するときの設定。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClaudeOptions {
+    /// Claude Code を起動する
+    pub enabled: bool,
+    /// auto モード (`--permission-mode auto`)
+    pub auto_mode: bool,
+    /// Remote Control を有効にする (`--remote-control <名前>`)
+    pub remote_control: bool,
+    /// そのディレクトリの前回の会話を続ける (`--continue`)
+    pub continue_last: bool,
+}
+
+impl ClaudeOptions {
+    /// 「Claude Code・auto モード・Remote Control」をすべてオンにした設定。
+    pub fn all_on() -> Self {
+        Self {
+            enabled: true,
+            auto_mode: true,
+            remote_control: true,
+            continue_last: false,
+        }
+    }
+
+    pub fn command(&self, name: &str) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        let mut cmd = String::from("claude");
+        if self.continue_last {
+            cmd.push_str(" --continue");
+        }
+        if self.auto_mode {
+            cmd.push_str(" --permission-mode auto");
+        }
+        if self.remote_control {
+            cmd.push_str(" --remote-control ");
+            cmd.push_str(&shell_quote(name));
+        }
+        Some(cmd)
+    }
+
+    fn to_field(self) -> String {
+        let mut flags = Vec::new();
+        for (on, name) in [
+            (self.enabled, "claude"),
+            (self.auto_mode, "auto"),
+            (self.remote_control, "remote"),
+            (self.continue_last, "continue"),
+        ] {
+            if on {
+                flags.push(name);
+            }
+        }
+        flags.join(",")
+    }
+
+    fn from_field(field: &str) -> Self {
+        let has = |name: &str| field.split(',').any(|f| f.trim() == name);
+        Self {
+            enabled: has("claude"),
+            auto_mode: has("auto"),
+            remote_control: has("remote"),
+            continue_last: has("continue"),
+        }
+    }
+}
+
+/// シェルで 1 つの引数として扱われるよう、シングルクォートで囲む。
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 pub fn config_path() -> Option<PathBuf> {
@@ -47,14 +142,21 @@ pub fn save(entries: &[StartupEntry]) -> Result<()> {
 fn parse(s: &str) -> Vec<StartupEntry> {
     s.lines()
         .filter_map(|line| {
-            let (name, dir) = line.split_once('\t')?;
-            let dir = dir.trim();
+            let mut fields = line.split('\t');
+            let name = fields.next()?.trim();
+            let dir = fields.next()?.trim();
             if dir.is_empty() {
                 return None;
             }
+            // 3 列目 (オプション) は古い登録ファイルにはないので、なければ既定値
+            let claude = fields
+                .next()
+                .map(ClaudeOptions::from_field)
+                .unwrap_or_default();
             Some(StartupEntry {
-                name: name.trim().to_string(),
+                name: name.to_string(),
                 dir: PathBuf::from(dir),
+                claude,
             })
         })
         .collect()
@@ -65,7 +167,7 @@ fn serialize(entries: &[StartupEntry]) -> String {
         .iter()
         .map(|e| {
             let name = e.name.replace(['\t', '\n'], " ");
-            format!("{name}\t{}\n", e.dir.display())
+            format!("{name}\t{}\t{}\n", e.dir.display(), e.claude.to_field())
         })
         .collect()
 }
@@ -107,22 +209,22 @@ fn parse_lsof_cwd(text: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// Terminal.app のタブ (tty) で動いているプロセスの現在のディレクトリ。
-/// シェルの上でコマンド (Claude Code など) が動いていれば、そちらのディレクトリを使う。
-pub fn cwd_of_tty(tty: &str) -> Result<PathBuf> {
+/// Terminal.app のタブ (tty) で動いているプロセスの、現在のディレクトリとコマンド名。
+/// シェルの上でコマンド (Claude Code など) が動いていれば、そちらを調べる。
+pub fn inspect_tty(tty: &str) -> Result<(PathBuf, String)> {
     let name = tty.trim_start_matches("/dev/");
     let out = Command::new("ps")
         .args(["-t", name, "-o", "pid=,ppid=,comm="])
         .output()?;
     let text = String::from_utf8_lossy(&out.stdout);
     match pick_process(&text) {
-        Some(pid) => cwd_of_pid(pid),
+        Some((pid, comm)) => Ok((cwd_of_pid(pid)?, comm)),
         None => bail!("{name} のシェルが見つかりませんでした"),
     }
 }
 
-/// `ps -o pid=,ppid=,comm=` の出力から、ディレクトリを調べるプロセスを選ぶ。
-fn pick_process(ps: &str) -> Option<u32> {
+/// `ps -o pid=,ppid=,comm=` の出力から、ディレクトリを調べるプロセス (pid とコマンド名) を選ぶ。
+fn pick_process(ps: &str) -> Option<(u32, String)> {
     let procs: Vec<(u32, u32, &str)> = ps
         .lines()
         .filter_map(|l| {
@@ -134,9 +236,9 @@ fn pick_process(ps: &str) -> Option<u32> {
         })
         .collect();
     // ログインシェルは名前が "-" で始まる (例: "-zsh")
-    let shell = procs.iter().find(|p| p.2.starts_with('-'))?.0;
-    let child = procs.iter().find(|p| p.1 == shell).map(|p| p.0);
-    Some(child.unwrap_or(shell))
+    let shell = procs.iter().find(|p| p.2.starts_with('-'))?;
+    let picked = procs.iter().find(|p| p.1 == shell.0).unwrap_or(shell);
+    Some((picked.0, picked.2.to_string()))
 }
 
 #[cfg(test)]
@@ -149,16 +251,44 @@ mod tests {
             StartupEntry {
                 name: "進める".into(),
                 dir: "/Users/me/Desktop/note".into(),
+                claude: ClaudeOptions::all_on(),
             },
-            StartupEntry {
-                name: "tab\tname".into(),
-                dir: "/tmp/with space".into(),
-            },
+            StartupEntry::new("tab\tname".into(), "/tmp/with space".into()),
         ];
         let parsed = parse(&serialize(&entries));
         assert_eq!(parsed[0], entries[0]);
         assert_eq!(parsed[1].name, "tab name");
         assert_eq!(parsed[1].dir, PathBuf::from("/tmp/with space"));
+    }
+
+    #[test]
+    fn old_files_without_options_still_load() {
+        let parsed = parse("名前\t/tmp/a\n");
+        assert_eq!(
+            parsed,
+            vec![StartupEntry::new("名前".into(), "/tmp/a".into())]
+        );
+    }
+
+    #[test]
+    fn claude_commands() {
+        let mut o = ClaudeOptions::default();
+        assert_eq!(o.command("x"), None);
+        o.enabled = true;
+        assert_eq!(o.command("x").as_deref(), Some("claude"));
+        let o = ClaudeOptions::all_on();
+        assert_eq!(
+            o.command("進める").as_deref(),
+            Some("claude --permission-mode auto --remote-control '進める'")
+        );
+        let o = ClaudeOptions {
+            continue_last: true,
+            ..ClaudeOptions::all_on()
+        };
+        assert_eq!(
+            o.command("it's").as_deref(),
+            Some("claude --continue --permission-mode auto --remote-control 'it'\\''s'")
+        );
     }
 
     #[test]
@@ -169,9 +299,9 @@ mod tests {
     #[test]
     fn picks_child_of_login_shell() {
         let ps = "85266  2128 login\n85270 85266 -zsh\n85589 85270 claude\n";
-        assert_eq!(pick_process(ps), Some(85589));
+        assert_eq!(pick_process(ps), Some((85589, "claude".to_string())));
         let ps = "1 0 login\n2 1 -zsh\n";
-        assert_eq!(pick_process(ps), Some(2));
+        assert_eq!(pick_process(ps), Some((2, "-zsh".to_string())));
         assert_eq!(pick_process(""), None);
     }
 

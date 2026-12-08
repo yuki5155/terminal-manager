@@ -113,7 +113,7 @@ impl App {
             app.new_session();
         } else {
             for e in app.startup.clone() {
-                app.open_session(Some(e.name), Some(&e.dir));
+                app.open_entry(&e);
             }
             if let Some(first) = app.sessions.first() {
                 app.active = Some(first.id);
@@ -124,6 +124,18 @@ impl App {
 
     fn new_session(&mut self) {
         self.open_session(None, None);
+    }
+
+    /// 登録したディレクトリでターミナルを開き、設定があれば Claude Code を起動する。
+    fn open_entry(&mut self, e: &StartupEntry) {
+        let before = self.sessions.len();
+        self.open_session(Some(e.name.clone()), Some(&e.dir));
+        if let (Some(cmd), true) = (e.startup_command(), self.sessions.len() > before)
+            && let Some(s) = self.sessions.last_mut()
+        {
+            // シェルの起動前に書き込んでも、シェルが読み込める状態になってから実行される
+            s.send_text(&cmd, true);
+        }
     }
 
     fn open_session(&mut self, name: Option<String>, dir: Option<&std::path::Path>) {
@@ -162,14 +174,18 @@ impl App {
 
     // ---------------------------------------------------------------- 起動時に開く登録
 
-    fn add_startup(&mut self, name: String, dir: std::path::PathBuf) {
-        let entry = StartupEntry { name, dir };
-        if self.startup.contains(&entry) {
+    fn add_startup(&mut self, entry: StartupEntry) {
+        if self.startup.iter().any(|e| e.same_place(&entry)) {
             self.status = Some(format!("「{}」はすでに登録されています", entry.name));
             return;
         }
+        let claude = if entry.claude.enabled {
+            "。Claude Code も自動で起動します"
+        } else {
+            ""
+        };
         self.status = Some(format!(
-            "次回の起動時に開くよう登録しました: {} ({})",
+            "次回の起動時に開くよう登録しました: {} ({}){claude}",
             entry.name,
             entry.dir.display()
         ));
@@ -188,7 +204,7 @@ impl App {
             return;
         };
         match s.cwd() {
-            Ok(dir) => self.add_startup(s.name.clone(), dir),
+            Ok(dir) => self.add_startup(StartupEntry::new(s.name.clone(), dir)),
             Err(e) => self.status = Some(format!("ディレクトリを取得できませんでした: {e:#}")),
         }
     }
@@ -197,10 +213,15 @@ impl App {
         let Some(tab) = self.ext_tabs.iter().find(|t| t.tty == tty) else {
             return;
         };
-        match startup::cwd_of_tty(tty) {
-            Ok(dir) => {
+        match startup::inspect_tty(tty) {
+            Ok((dir, command)) => {
                 let name = startup::name_from_title(&tab.title, &dir);
-                self.add_startup(name, dir);
+                let mut entry = StartupEntry::new(name, dir);
+                // Claude Code が動いているタブなら、次回も Claude Code を auto モード・Remote Control 付きで起動する
+                if command.contains("claude") {
+                    entry.claude = startup::ClaudeOptions::all_on();
+                }
+                self.add_startup(entry);
             }
             Err(e) => self.status = Some(format!("ディレクトリを取得できませんでした: {e:#}")),
         }
@@ -225,7 +246,11 @@ impl App {
             );
             let mut remove = None;
             let mut open = None;
-            for (i, e) in self.startup.iter().enumerate() {
+            let mut changed = false;
+            for (i, e) in self.startup.iter_mut().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
                 ui.horizontal(|ui| {
                     if ui.small_button("×").on_hover_text("登録を外す").clicked() {
                         remove = Some(i);
@@ -240,6 +265,39 @@ impl App {
                     ui.label(RichText::new(&e.name).strong());
                     ui.label(RichText::new(e.dir.display().to_string()).small().weak());
                 });
+                // Claude Code を自動で起動する設定
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    changed |= ui
+                        .checkbox(&mut e.claude.enabled, "Claude Code を起動")
+                        .on_hover_text("開いたターミナルで claude を実行します")
+                        .changed();
+                    ui.add_enabled_ui(e.claude.enabled, |ui| {
+                        changed |= ui
+                            .checkbox(&mut e.claude.auto_mode, "auto モード")
+                            .on_hover_text("--permission-mode auto")
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut e.claude.remote_control, "Remote Control")
+                            .on_hover_text(format!("--remote-control '{}'", e.name))
+                            .changed();
+                        changed |= ui
+                            .checkbox(&mut e.claude.continue_last, "前回の会話を続ける")
+                            .on_hover_text("--continue (このディレクトリの最後の会話を再開)")
+                            .changed();
+                    });
+                });
+                if let Some(cmd) = e.startup_command() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.label(
+                            RichText::new(format!("実行するコマンド: {cmd}"))
+                                .small()
+                                .monospace()
+                                .weak(),
+                        );
+                    });
+                }
             }
             if let Some(i) = remove {
                 self.startup.remove(i);
@@ -247,7 +305,10 @@ impl App {
             }
             if let Some(i) = open {
                 let e = self.startup[i].clone();
-                self.open_session(Some(e.name), Some(&e.dir));
+                self.open_entry(&e);
+            }
+            if changed {
+                self.save_startup();
             }
         });
     }
