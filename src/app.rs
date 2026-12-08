@@ -615,6 +615,19 @@ impl App {
         });
     }
 
+    /// クリックで選択できる一覧の項目。
+    /// クリック判定を中身より先に登録するので、中のボタン (★ や ×) のクリックは横取りしない。
+    fn clickable_card(
+        ui: &mut egui::Ui,
+        is_active: bool,
+        add_contents: impl FnOnce(&mut egui::Ui),
+    ) -> egui::Response {
+        ui.scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+            Self::card_frame(ui, is_active).show(ui, add_contents);
+        })
+        .response
+    }
+
     fn card_frame(ui: &egui::Ui, is_active: bool) -> Frame {
         let stroke = if is_active {
             Stroke::new(1.5, ACCENT)
@@ -639,14 +652,21 @@ impl App {
             lines
         };
         for line in lines {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(line)
-                        .font(FontId::monospace(11.0))
-                        .color(ui.visuals().weak_text_color()),
-                )
-                .truncate(),
+            // ラベル部品を置くとカード (選択) のクリックを妨げるので、部品を使わずに直接描く
+            let galley = egui::WidgetText::from(
+                RichText::new(line)
+                    .font(FontId::monospace(11.0))
+                    .color(ui.visuals().weak_text_color()),
+            )
+            .into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                ui.available_width(),
+                egui::TextStyle::Monospace,
             );
+            let (_, rect) = ui.allocate_space(galley.size());
+            ui.painter()
+                .galley(rect.min, galley, ui.visuals().weak_text_color());
         }
     }
 
@@ -670,56 +690,54 @@ impl App {
         let is_active = self.active_ext.as_ref() == Some(&tab.tty);
         let mut register = false;
         let mut close = false;
-        let resp = Self::card_frame(ui, is_active)
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    self.ext_checkbox(ui, &tab.tty);
-                    let r = Self::title_label(ui, tab.display_name(), 160.0)
-                        .on_hover_text(tab.display_name());
-                    if r.clicked() {
-                        self.select_external(tab.tty.clone());
+        let resp = Self::clickable_card(ui, is_active, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                self.ext_checkbox(ui, &tab.tty);
+                let r = Self::title_label(ui, tab.display_name(), 160.0)
+                    .on_hover_text(tab.display_name());
+                if r.clicked() {
+                    self.select_external(tab.tty.clone());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("このタブを閉じる")
+                        .clicked()
+                    {
+                        close = true;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .small_button("×")
-                            .on_hover_text("このタブを閉じる")
-                            .clicked()
-                        {
-                            close = true;
-                        }
-                        if ui
-                            .small_button("↗")
-                            .on_hover_text("Terminal.app で開く")
-                            .clicked()
-                        {
-                            let _ = external::focus(&tab.tty);
-                        }
-                        if ui
-                            .small_button("★")
-                            .on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します")
-                            .clicked()
-                        {
-                            register = true;
-                        }
-                        let (txt, color) = if tab.busy {
-                            ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
-                        } else {
-                            ("待機中", ui.visuals().weak_text_color())
-                        };
-                        ui.label(RichText::new(txt).small().color(color));
-                    });
+                    if ui
+                        .small_button("↗")
+                        .on_hover_text("Terminal.app で開く")
+                        .clicked()
+                    {
+                        let _ = external::focus(&tab.tty);
+                    }
+                    if ui
+                        .small_button("★")
+                        .on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します")
+                        .clicked()
+                    {
+                        register = true;
+                    }
+                    let (txt, color) = if tab.busy {
+                        ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
+                    } else {
+                        ("待機中", ui.visuals().weak_text_color())
+                    };
+                    ui.label(RichText::new(txt).small().color(color));
                 });
-                Self::preview_label(ui, tab.preview_lines(3));
-            })
-            .response;
+            });
+            Self::preview_label(ui, tab.preview_lines(3));
+        });
         if register {
             self.register_external(&tab.tty);
         }
         if close {
             self.pending_close = Some(tab.tty.clone());
         }
-        if resp.interact(egui::Sense::click()).clicked() {
+        if resp.clicked() {
             self.select_external(tab.tty);
         }
     }
@@ -748,41 +766,37 @@ impl App {
         let Some(idx) = self.sessions.iter().position(|s| s.id == id) else {
             return false;
         };
-        let frame = Self::card_frame(ui, is_active);
-
-        let resp = frame
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let s = &mut self.sessions[idx];
-                    ui.checkbox(&mut s.checked, "")
-                        .on_hover_text("チェックすると一括送信の対象になります");
-                    self.name_label(ui, idx);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").on_hover_text("閉じる").clicked() {
-                            close = true;
-                        }
-                        if ui
-                            .small_button("★")
-                            .on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します")
-                            .clicked()
-                        {
-                            register = true;
-                        }
-                        let s = &self.sessions[idx];
-                        let (txt, color) = if s.exited() {
-                            ("終了", Color32::LIGHT_RED)
-                        } else {
-                            ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
-                        };
-                        ui.label(RichText::new(txt).small().color(color));
-                    });
+        let resp = Self::clickable_card(ui, is_active, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let s = &mut self.sessions[idx];
+                ui.checkbox(&mut s.checked, "")
+                    .on_hover_text("チェックすると一括送信の対象になります");
+                self.name_label(ui, idx);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("×").on_hover_text("閉じる").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .small_button("★")
+                        .on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します")
+                        .clicked()
+                    {
+                        register = true;
+                    }
+                    let s = &self.sessions[idx];
+                    let (txt, color) = if s.exited() {
+                        ("終了", Color32::LIGHT_RED)
+                    } else {
+                        ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
+                    };
+                    ui.label(RichText::new(txt).small().color(color));
                 });
-                Self::preview_label(ui, self.sessions[idx].preview_lines(3));
-            })
-            .response;
+            });
+            Self::preview_label(ui, self.sessions[idx].preview_lines(3));
+        });
 
-        if resp.interact(egui::Sense::click()).clicked() {
+        if resp.clicked() {
             select = true;
         }
         if select {
@@ -1074,5 +1088,80 @@ impl eframe::App for App {
             Mode::List => self.list_mode(ui),
             Mode::Tile => self.tile_mode(ui),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect};
+
+    /// 1 フレーム分の UI。実際のカードと同じく、ボタンとプレビューを置く。
+    /// (カードのクリック, ボタンのクリック, ボタンの位置, プレビューの位置) を返す。
+    fn frame(ctx: &egui::Context, events: Vec<Event>) -> (bool, bool, Rect, Rect) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 300.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = (false, false, Rect::NOTHING, Rect::NOTHING);
+        let mut full = ctx.run_ui(input, |ui| {
+            let mut button_clicked = false;
+            let mut button_rect = Rect::NOTHING;
+            let mut preview_rect = Rect::NOTHING;
+            let card = App::clickable_card(ui, false, |ui| {
+                ui.set_width(ui.available_width());
+                let b = ui.button("★");
+                button_clicked = b.clicked();
+                button_rect = b.rect;
+                let top = ui.cursor().top();
+                App::preview_label(ui, vec!["preview line".into()]);
+                preview_rect =
+                    Rect::from_x_y_ranges(ui.min_rect().x_range(), top..=ui.cursor().top());
+            });
+            out = (card.clicked(), button_clicked, button_rect, preview_rect);
+        });
+        // 描画しないので、フォントのテクスチャ更新は捨てる
+        full.textures_delta.clear();
+        out
+    }
+
+    fn click_at(ctx: &egui::Context, pos: Pos2) -> (bool, bool) {
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(ctx, vec![Event::PointerMoved(pos)]);
+        frame(ctx, vec![press(true)]);
+        let (card, button, _, _) = frame(ctx, vec![press(false)]);
+        (card, button)
+    }
+
+    #[test]
+    fn button_inside_card_receives_click() {
+        let ctx = egui::Context::default();
+        let (_, _, button_rect, _) = frame(&ctx, vec![]);
+        let (card, button) = click_at(&ctx, button_rect.center());
+        assert!(button, "カードの中のボタンが押せること");
+        assert!(!card, "ボタンを押したときはカードの選択にならないこと");
+    }
+
+    #[test]
+    fn clicking_card_outside_button_selects_card() {
+        let ctx = egui::Context::default();
+        let (_, _, button_rect, preview_rect) = frame(&ctx, vec![]);
+        // ボタンの右側の余白
+        let pos = Pos2::new(button_rect.right() + 40.0, button_rect.center().y);
+        let (card, button) = click_at(&ctx, pos);
+        assert!(card, "余白をクリックするとカードが選択されること");
+        assert!(!button);
+        // プレビューの文字の上 (前のクリックと続けてダブルクリック扱いにならないよう、新しい状態で試す)
+        let ctx = egui::Context::default();
+        frame(&ctx, vec![]);
+        let pos = Pos2::new(preview_rect.left() + 10.0, preview_rect.center().y);
+        let (card, _) = click_at(&ctx, pos);
+        assert!(card, "プレビューをクリックしてもカードが選択されること");
     }
 }

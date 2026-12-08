@@ -23,7 +23,8 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             setup_fonts(&cc.egui_ctx);
-            cc.egui_ctx.set_visuals(egui::Visuals::dark());
+            // OS がライトモードでも、黒背景・緑文字に合わせて常にダークで表示する
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
             Ok(Box::new(app::App::new(cc.egui_ctx.clone())))
         }),
     )
