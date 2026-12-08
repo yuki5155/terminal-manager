@@ -6,6 +6,7 @@ use egui::{
 };
 
 use crate::input;
+use crate::selection::{self, Selection};
 use crate::session::Session;
 
 pub const FONT_SIZE: f32 = 13.0;
@@ -14,6 +15,7 @@ pub const DEFAULT_BG: Color32 = Color32::BLACK;
 const CURSOR: Color32 = Color32::from_rgb(0x33, 0xff, 0x33);
 const PREEDIT_FG: Color32 = Color32::from_rgb(0xcc, 0xff, 0xcc);
 const PREEDIT_BG: Color32 = Color32::from_rgb(0x10, 0x3a, 0x10);
+const SELECTION_BG: Color32 = Color32::from_rgb(0x1f, 0x5f, 0x1f);
 
 /// ターミナルのキーボード入力の受け先を示す ID。`request_focus` で入力先をこのターミナルに移せる。
 /// リストとタイルのどちらで表示していても同じ ID になる。
@@ -22,14 +24,15 @@ pub fn focus_id(session: crate::session::SessionId) -> egui::Id {
 }
 
 /// `session` を `ui` の残りの領域いっぱいに描く。クリックするとキーボード入力を受け付ける。
+/// ドラッグで文字を選び、Cmd+C (Linux は Ctrl+C / Ctrl+Shift+C) や右クリックのメニューでコピーできる。
 /// `mono` が true なら、すべての色を明るさだけ残して緑系に変換する。
 pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     let rect = ui.available_rect_before_wrap();
     let id = focus_id(session.id);
-    let response = ui.interact(rect, id, Sense::click());
+    let response = ui.interact(rect, id, Sense::click_and_drag());
     ui.advance_cursor_after_rect(rect);
 
-    if response.clicked() {
+    if response.clicked() || response.drag_started() {
         response.request_focus();
     }
     let focused = response.has_focus();
@@ -56,6 +59,19 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     let rows = (inner.height() / ch).floor().max(2.0) as u16;
     session.resize(rows, cols);
 
+    // マウスの位置を画面のセル (行, 列) にする。画面の外は端のセルにそろえる
+    let cell_at = |pos: Pos2| -> selection::Cell {
+        let col = ((pos.x - inner.min.x) / cw)
+            .floor()
+            .clamp(0.0, (cols - 1) as f32) as u16;
+        let row = ((pos.y - inner.min.y) / ch)
+            .floor()
+            .clamp(0.0, (rows - 1) as f32) as u16;
+        (row, col)
+    };
+    handle_mouse_selection(ui, session, &response, cell_at);
+    selection_menu(ui, session, &response);
+
     if response.hovered() {
         // 少しずつ届くスクロール量を貯めて、1 行分を超えたらスクロールする
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
@@ -72,6 +88,8 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
                 let cur = s.scrollback() as i64;
                 s.set_scrollback((cur + lines).max(0) as usize);
             });
+            // 表示がずれるので、選択は解除する
+            session.selection = None;
         }
     }
 
@@ -86,6 +104,63 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     response
 }
 
+/// ドラッグで範囲を選び、ダブルクリックで単語を選ぶ。クリックだけなら選択を解除する。
+fn handle_mouse_selection(
+    ui: &Ui,
+    session: &mut Session,
+    response: &Response,
+    cell_at: impl Fn(Pos2) -> selection::Cell,
+) {
+    if response.double_clicked() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let (row, col) = cell_at(pos);
+            session.selection = Some(session.with_screen(|s| selection::word_at(s, row, col)));
+        }
+    } else if response.clicked() {
+        session.selection = None;
+    } else if response.drag_started_by(egui::PointerButton::Primary) {
+        if let Some(origin) = ui.input(|i| i.pointer.press_origin()) {
+            let start = cell_at(origin);
+            session.selection = Some(Selection::new(start, start));
+        }
+    } else if response.dragged_by(egui::PointerButton::Primary)
+        && let (Some(sel), Some(pos)) = (&mut session.selection, response.interact_pointer_pos())
+    {
+        sel.head = cell_at(pos);
+    }
+}
+
+/// 右クリックのメニュー (コピー)。
+fn selection_menu(ui: &Ui, session: &mut Session, response: &Response) {
+    response.context_menu(|menu| {
+        let text = session.selected_text();
+        if menu
+            .add_enabled(text.is_some(), egui::Button::new("コピー"))
+            .clicked()
+        {
+            if let Some(t) = text {
+                ui.ctx().copy_text(t);
+            }
+            menu.close();
+        }
+        if menu.button("選択を解除").clicked() {
+            session.selection = None;
+            menu.close();
+        }
+    });
+}
+
+/// 選んだ文字をクリップボードにコピーする。選んでいなければ false。
+fn copy_selection(ui: &Ui, session: &Session) -> bool {
+    match session.selected_text() {
+        Some(text) => {
+            ui.ctx().copy_text(text);
+            true
+        }
+        None => false,
+    }
+}
+
 fn handle_input(ui: &mut Ui, session: &mut Session, rect: Rect, origin: Pos2, cw: f32, ch: f32) {
     let (app_cursor, bracketed) =
         session.with_screen(|s| (s.application_cursor(), s.bracketed_paste()));
@@ -95,8 +170,13 @@ fn handle_input(ui: &mut Ui, session: &mut Session, rect: Rect, origin: Pos2, cw
         match ev {
             Event::Text(t) => out.extend_from_slice(t.as_bytes()),
             Event::Paste(t) => out.extend(input::paste_bytes(&t, bracketed)),
-            // Linux / Windows では Ctrl+C・Ctrl+X が egui の「コピー」「切り取り」になるので、端末の制御コードに戻す
-            Event::Copy if !cfg!(target_os = "macos") => out.push(0x03),
+            // macOS の Cmd+C、Linux の Ctrl+C は egui の「コピー」になる。
+            // 文字を選んでいればコピーし、Linux で選んでいなければ割り込み (Ctrl+C) をターミナルに送る
+            Event::Copy => {
+                if !copy_selection(ui, session) && !cfg!(target_os = "macos") {
+                    out.push(0x03);
+                }
+            }
             Event::Cut if !cfg!(target_os = "macos") => out.push(0x18),
             Event::Ime(egui::ImeEvent::Preedit { text, .. }) => session.preedit = text,
             Event::Ime(egui::ImeEvent::Commit(t)) => {
@@ -112,6 +192,15 @@ fn handle_input(ui: &mut Ui, session: &mut Session, rect: Rect, origin: Pos2, cw
                 if modifiers.command && !modifiers.ctrl {
                     continue; // Cmd+V などは egui 側のイベント (Paste 等) に任せる
                 }
+                // Linux の Ctrl+Shift+C はコピー (一般的な Linux のターミナルと同じ)
+                if !cfg!(target_os = "macos")
+                    && modifiers.ctrl
+                    && modifiers.shift
+                    && key == egui::Key::C
+                {
+                    copy_selection(ui, session);
+                    continue;
+                }
                 if let Some(b) = input::key_to_bytes(key, modifiers, app_cursor) {
                     out.extend(b);
                 }
@@ -120,8 +209,9 @@ fn handle_input(ui: &mut Ui, session: &mut Session, rect: Rect, origin: Pos2, cw
         }
     }
     if !out.is_empty() {
-        // 入力したら最新の画面に戻す
+        // 入力したら最新の画面に戻し、選択も解除する
         session.with_screen_mut(|s| s.set_scrollback(0));
+        session.selection = None;
         session.write(&out);
     }
 
@@ -185,7 +275,10 @@ fn paint(
                 if cell.is_wide_continuation() {
                     continue;
                 }
-                let (fg, bg) = cell_colors(cell, mono);
+                let (fg, mut bg) = cell_colors(cell, mono);
+                if session.selection.is_some_and(|sel| sel.contains(row, col)) {
+                    bg = SELECTION_BG;
+                }
                 let width = if cell.is_wide() { 2.0 } else { 1.0 };
                 if bg != DEFAULT_BG {
                     let r = Rect::from_min_size(
@@ -299,8 +392,8 @@ fn paint_preedit(
 pub fn show_text(ui: &mut Ui, text: &str) -> Response {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, Sense::click());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::ZERO, DEFAULT_BG);
+    ui.painter_at(rect)
+        .rect_filled(rect, CornerRadius::ZERO, DEFAULT_BG);
 
     let font = FontId::new(FONT_SIZE, FontFamily::Monospace);
     let ch = ui.fonts_mut(|f| f.row_height(&font));
@@ -308,11 +401,21 @@ pub fn show_text(ui: &mut Ui, text: &str) -> Response {
     let max_rows = (inner.height() / ch).floor().max(1.0) as usize;
     let lines: Vec<&str> = text.lines().collect();
     let start = lines.len().saturating_sub(max_rows);
-    for (i, line) in lines[start..].iter().enumerate() {
-        let pos = Pos2::new(inner.min.x, inner.min.y + i as f32 * ch);
-        painter.text(pos, egui::Align2::LEFT_TOP, *line, font.clone(), DEFAULT_FG);
+    let visible = lines[start..].join("\n");
+
+    // 選択できるラベルで表示して、ドラッグで選んで Cmd+C (Linux は Ctrl+C) でコピーできるようにする
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    child.set_clip_rect(inner);
+    let label = child.add(
+        egui::Label::new(egui::RichText::new(visible).font(font).color(DEFAULT_FG))
+            .extend()
+            .selectable(true),
+    );
+    if label.clicked() {
+        response.clone().union(label)
+    } else {
+        response
     }
-    response
 }
 
 fn cell_colors(cell: &vt100::Cell, mono: bool) -> (Color32, Color32) {
@@ -415,7 +518,7 @@ mod ime_tests {
     use super::*;
     use egui::{PointerButton, RawInput};
 
-    fn frame(ctx: &egui::Context, session: &mut Session, events: Vec<Event>) {
+    fn frame(ctx: &egui::Context, session: &mut Session, events: Vec<Event>) -> egui::FullOutput {
         let input = RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
             events,
@@ -425,6 +528,74 @@ mod ime_tests {
             show(ui, session, true);
         });
         out.textures_delta.clear();
+        out
+    }
+
+    fn copied_text(out: &egui::FullOutput) -> Option<String> {
+        out.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn drag_selects_and_copy_puts_text_on_clipboard() {
+        let ctx = egui::Context::default();
+        let mut s = Session::spawn(1, "t".into(), None, ctx.clone()).unwrap();
+        frame(&ctx, &mut s, vec![]);
+        s.send_text("echo SELECTME", true);
+
+        // 出力の行 ("SELECTME" だけの行) を探す
+        let mut row = None;
+        for _ in 0..50 {
+            frame(&ctx, &mut s, vec![]);
+            row = s.with_screen(|scr| {
+                let (_, cols) = scr.size();
+                scr.rows(0, cols.get())
+                    .position(|l| l.trim_end() == "SELECTME")
+            });
+            if row.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let row = row.expect("echo の出力が画面に出ること") as f32;
+
+        // セルの位置 (画面の左上 + 余白 4px)
+        let font = FontId::new(FONT_SIZE, FontFamily::Monospace);
+        let (cw, ch) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
+        let at = |col: f32| Pos2::new(4.0 + (col + 0.5) * cw, 4.0 + (row + 0.5) * ch);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        // "S" から "E" (8 文字目) までドラッグする
+        frame(&ctx, &mut s, vec![Event::PointerMoved(at(0.0))]);
+        frame(&ctx, &mut s, vec![button(at(0.0), true)]);
+        for col in 1..=7 {
+            frame(&ctx, &mut s, vec![Event::PointerMoved(at(col as f32))]);
+        }
+        frame(&ctx, &mut s, vec![button(at(7.0), false)]);
+        assert_eq!(
+            s.selected_text().as_deref(),
+            Some("SELECTME"),
+            "ドラッグで選べること"
+        );
+
+        let out = frame(&ctx, &mut s, vec![Event::Copy]);
+        assert_eq!(
+            copied_text(&out).as_deref(),
+            Some("SELECTME"),
+            "コピーでクリップボードに入ること"
+        );
+
+        // クリックすると選択が解除される
+        frame(&ctx, &mut s, vec![button(at(3.0), true)]);
+        frame(&ctx, &mut s, vec![button(at(3.0), false)]);
+        assert!(s.selection.is_none(), "クリックで選択が解除されること");
     }
 
     #[test]

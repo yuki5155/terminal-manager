@@ -1076,6 +1076,12 @@ impl App {
                 true
             }
             2 if elapsed > demo_wait() => {
+                // TM_DEMO_SELECT があれば、文字を選んだ状態で撮る (選択の色の確認用)
+                if std::env::var_os("TM_DEMO_SELECT").is_some()
+                    && let Some(s) = self.sessions.first_mut()
+                {
+                    s.selection = Some(crate::selection::Selection::new((1, 2), (3, 12)));
+                }
                 demo::request_screenshot(ui.ctx(), dir.join("list.png"));
                 true
             }

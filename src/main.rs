@@ -2,6 +2,7 @@ mod app;
 mod demo;
 mod external;
 mod input;
+mod selection;
 mod session;
 mod startup;
 mod term_view;

@@ -21,6 +21,8 @@ pub struct Session {
     pub checked: bool,
     /// 日本語入力で変換中 (未確定) の文字。確定するとターミナルに送って空にする
     pub preedit: String,
+    /// マウスで選んだ範囲 (コピー用)
+    pub selection: Option<crate::selection::Selection>,
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
@@ -107,6 +109,7 @@ impl Session {
             name,
             checked: false,
             preedit: String::new(),
+            selection: None,
             parser,
             writer,
             master: pair.master,
@@ -164,6 +167,13 @@ impl Session {
 
     pub fn with_screen<R>(&self, f: impl FnOnce(&vt100::Screen) -> R) -> R {
         f(self.parser.lock().unwrap().screen())
+    }
+
+    /// 選んだ範囲の文字 (選んでいなければ None)。
+    pub fn selected_text(&self) -> Option<String> {
+        let sel = self.selection?;
+        let text = self.with_screen(|s| sel.text(s));
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn with_screen_mut<R>(&self, f: impl FnOnce(&mut vt100::Screen) -> R) -> R {
