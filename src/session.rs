@@ -19,6 +19,8 @@ pub struct Session {
     pub name: String,
     /// 一括送信の対象としてチェックされているか
     pub checked: bool,
+    /// 日本語入力で変換中 (未確定) の文字。確定するとターミナルに送って空にする
+    pub preedit: String,
     parser: Arc<Mutex<vt100::Parser>>,
     writer: Box<dyn Write + Send>,
     master: Box<dyn MasterPty + Send>,
@@ -104,6 +106,7 @@ impl Session {
             id,
             name,
             checked: false,
+            preedit: String::new(),
             parser,
             writer,
             master: pair.master,

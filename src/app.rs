@@ -330,6 +330,9 @@ impl App {
     fn select_internal(&mut self, id: SessionId) {
         self.active = Some(id);
         self.active_ext = None;
+        // 選んだターミナルに、そのままキーボードで入力できるようにする
+        self.ctx
+            .memory_mut(|m| m.request_focus(term_view::focus_id(id)));
     }
 
     fn select_external(&mut self, tty: String) {
@@ -1019,6 +1022,31 @@ impl App {
         let elapsed = now - d.step_started;
         let (step, dir) = (d.step, d.dir.clone());
         ui.ctx().request_repaint();
+        // TM_DEMO_PREEDIT があれば、リストの画面を撮る前に、1 つ目のターミナルを選んで
+        // 日本語入力の変換中の文字を送る (変換中の表示の確認用)
+        if step == 2
+            && let Ok(text) = std::env::var("TM_DEMO_PREEDIT")
+        {
+            let (clicked, sent) = (d.clicked, d.preedit_sent);
+            if !clicked && elapsed > 0.3 {
+                if let Some(id) = self.sessions.first().map(|s| s.id) {
+                    self.select_internal(id);
+                }
+                if let Some(d) = &mut self.demo {
+                    d.clicked = true;
+                }
+            } else if clicked && !sent && elapsed > 0.8 {
+                ui.ctx().input_mut(|i| {
+                    i.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
+                        text,
+                        active_range_chars: None,
+                    }))
+                });
+                if let Some(d) = &mut self.demo {
+                    d.preedit_sent = true;
+                }
+            }
+        }
         let next = match step {
             0 => {
                 self.new_session();

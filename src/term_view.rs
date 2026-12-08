@@ -12,12 +12,20 @@ pub const FONT_SIZE: f32 = 13.0;
 pub const DEFAULT_FG: Color32 = Color32::from_rgb(0x33, 0xff, 0x33);
 pub const DEFAULT_BG: Color32 = Color32::BLACK;
 const CURSOR: Color32 = Color32::from_rgb(0x33, 0xff, 0x33);
+const PREEDIT_FG: Color32 = Color32::from_rgb(0xcc, 0xff, 0xcc);
+const PREEDIT_BG: Color32 = Color32::from_rgb(0x10, 0x3a, 0x10);
+
+/// ターミナルのキーボード入力の受け先を示す ID。`request_focus` で入力先をこのターミナルに移せる。
+/// リストとタイルのどちらで表示していても同じ ID になる。
+pub fn focus_id(session: crate::session::SessionId) -> egui::Id {
+    egui::Id::unique(("terminal", session))
+}
 
 /// `session` を `ui` の残りの領域いっぱいに描く。クリックするとキーボード入力を受け付ける。
 /// `mono` が true なら、すべての色を明るさだけ残して緑系に変換する。
 pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     let rect = ui.available_rect_before_wrap();
-    let id = ui.scope_id().with(("terminal", session.id));
+    let id = focus_id(session.id);
     let response = ui.interact(rect, id, Sense::click());
     ui.advance_cursor_after_rect(rect);
 
@@ -69,6 +77,9 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
 
     if focused {
         handle_input(ui, session, rect, inner.min, cw, ch);
+    } else {
+        // フォーカスが外れたら変換も終わる
+        session.preedit.clear();
     }
 
     paint(ui, session, rect, inner.min, cw, ch, &font, focused, mono);
@@ -87,7 +98,11 @@ fn handle_input(ui: &mut Ui, session: &mut Session, rect: Rect, origin: Pos2, cw
             // Linux / Windows では Ctrl+C・Ctrl+X が egui の「コピー」「切り取り」になるので、端末の制御コードに戻す
             Event::Copy if !cfg!(target_os = "macos") => out.push(0x03),
             Event::Cut if !cfg!(target_os = "macos") => out.push(0x18),
-            Event::Ime(egui::ImeEvent::Commit(t)) => out.extend_from_slice(t.as_bytes()),
+            Event::Ime(egui::ImeEvent::Preedit { text, .. }) => session.preedit = text,
+            Event::Ime(egui::ImeEvent::Commit(t)) => {
+                session.preedit.clear();
+                out.extend_from_slice(t.as_bytes());
+            }
             Event::Key {
                 key,
                 pressed: true,
@@ -226,6 +241,19 @@ fn paint(
             }
         }
 
+        if focused && !session.preedit.is_empty() {
+            paint_preedit(
+                &painter,
+                rect,
+                screen,
+                &session.preedit,
+                origin,
+                cw,
+                ch,
+                font,
+            );
+        }
+
         if screen.scrollback() > 0 {
             painter.text(
                 rect.right_top() + Vec2::new(-8.0, 6.0),
@@ -236,6 +264,35 @@ fn paint(
             );
         }
     });
+}
+
+/// 日本語入力で変換中の文字を、カーソル位置に下線付きで重ねて描く。
+#[allow(clippy::too_many_arguments)]
+fn paint_preedit(
+    painter: &egui::Painter,
+    rect: Rect,
+    screen: &vt100::Screen,
+    text: &str,
+    origin: Pos2,
+    cw: f32,
+    ch: f32,
+    font: &FontId,
+) {
+    let (crow, ccol) = screen.cursor_position();
+    let galley = painter.layout_no_wrap(text.to_string(), font.clone(), PREEDIT_FG);
+    let width = galley.size().x.max(cw);
+    // 右端からはみ出す場合は左にずらして、全部見えるようにする
+    let x = (origin.x + ccol as f32 * cw)
+        .min(rect.right() - width - 2.0)
+        .max(rect.left());
+    let y = origin.y + crow as f32 * ch;
+    let bg = Rect::from_min_size(Pos2::new(x, y), Vec2::new(width, ch));
+    painter.rect_filled(bg.expand(1.0), CornerRadius::ZERO, PREEDIT_BG);
+    painter.galley(bg.min, galley, PREEDIT_FG);
+    painter.line_segment(
+        [bg.left_bottom(), bg.right_bottom()],
+        Stroke::new(1.5, PREEDIT_FG),
+    );
 }
 
 /// 外部ターミナル (Terminal.app) の画面の文字を、読み取り専用で表示する。下端に合わせて収まる行だけ描く。
@@ -350,5 +407,72 @@ mod tests {
     fn green_shade_maps_orange_to_green() {
         let c = green_shade(Color32::from_rgb(0xff, 0x99, 0x33), 90.0, 255.0);
         assert!(c.g() > c.r() && c.g() > c.b());
+    }
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::*;
+    use egui::{PointerButton, RawInput};
+
+    fn frame(ctx: &egui::Context, session: &mut Session, events: Vec<Event>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            show(ui, session, true);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn preedit_is_kept_until_commit() {
+        let ctx = egui::Context::default();
+        let mut s = Session::spawn(1, "t".into(), None, ctx.clone()).unwrap();
+        let pos = Pos2::new(300.0, 200.0);
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        // クリックしてキーボード入力を受け付ける状態にする
+        frame(&ctx, &mut s, vec![]);
+        frame(&ctx, &mut s, vec![Event::PointerMoved(pos), click(true)]);
+        frame(&ctx, &mut s, vec![click(false)]);
+        frame(&ctx, &mut s, vec![]);
+
+        let preedit = |text: &str| {
+            Event::Ime(egui::ImeEvent::Preedit {
+                text: text.into(),
+                active_range_chars: None,
+            })
+        };
+        frame(&ctx, &mut s, vec![preedit("にほんご")]);
+        assert_eq!(s.preedit, "にほんご", "変換中の文字を保持すること");
+
+        frame(&ctx, &mut s, vec![preedit("")]);
+        assert!(s.preedit.is_empty(), "変換を取り消したら消えること");
+
+        frame(&ctx, &mut s, vec![preedit("にほんご")]);
+        frame(
+            &ctx,
+            &mut s,
+            vec![Event::Ime(egui::ImeEvent::Commit("日本語".into()))],
+        );
+        assert!(s.preedit.is_empty(), "確定したら変換中の文字は消えること");
+
+        // 確定した文字がシェルに届き、画面に出ること
+        let mut shown = false;
+        for _ in 0..50 {
+            if s.with_screen(|scr| scr.contents().contains("日本語")) {
+                shown = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(shown, "確定した文字がターミナルに送られること");
     }
 }

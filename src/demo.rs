@@ -8,6 +8,9 @@ pub struct Demo {
     pub dir: PathBuf,
     pub step: u32,
     pub step_started: f64,
+    /// TM_DEMO_PREEDIT 用: ターミナルをクリックしたか / 変換中の文字を送ったか
+    pub clicked: bool,
+    pub preedit_sent: bool,
 }
 
 impl Demo {
@@ -17,6 +20,8 @@ impl Demo {
             dir: dir.into(),
             step: 0,
             step_started: 0.0,
+            clicked: false,
+            preedit_sent: false,
         })
     }
 }
