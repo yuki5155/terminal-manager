@@ -533,7 +533,12 @@ impl App {
 
     fn list_mode(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("session_list")
-            .default_size(300.0)
+            .default_size(
+                std::env::var("TM_DEMO_LIST_WIDTH")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(300.0),
+            )
             .size_range(220.0..=600.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -670,18 +675,26 @@ impl App {
         }
     }
 
-    /// 右側のボタン類の幅 `reserve` を残して、名前を「…」で切って表示する。
-    fn title_label(ui: &mut egui::Ui, text: String, reserve: f32) -> egui::Response {
-        let width = (ui.available_width() - reserve).max(40.0);
-        ui.scope(|ui| {
-            ui.set_max_width(width);
-            ui.add(
-                egui::Label::new(RichText::new(text).strong())
-                    .truncate()
-                    .sense(egui::Sense::click()),
-            )
-        })
-        .inner
+    /// 名前を、残りの幅に収まるよう「…」で切って表示する。
+    /// 右側のボタン類を先に並べてから呼ぶこと (`header_title` 参照)。
+    fn title_label(ui: &mut egui::Ui, text: String) -> egui::Response {
+        ui.add(
+            egui::Label::new(RichText::new(text).strong())
+                .truncate()
+                .sense(egui::Sense::click()),
+        )
+    }
+
+    /// 状態を色付きの丸で示す (マウスを乗せると文字で出す)。名前の幅を広く取るため。
+    fn status_dot(ui: &mut egui::Ui, text: &str, color: Color32) {
+        ui.label(RichText::new("●").small().color(color))
+            .on_hover_text(text);
+    }
+
+    /// 右から左へボタン類を並べたあとの残りの幅に、左詰めで名前などを置く。
+    fn header_title<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add)
+            .inner
     }
 
     /// Terminal.app のタブの一覧項目。
@@ -692,13 +705,9 @@ impl App {
         let mut close = false;
         let resp = Self::clickable_card(ui, is_active, |ui| {
             ui.set_width(ui.available_width());
+            let mut title_clicked = false;
             ui.horizontal(|ui| {
                 self.ext_checkbox(ui, &tab.tty);
-                let r = Self::title_label(ui, tab.display_name(), 160.0)
-                    .on_hover_text(tab.display_name());
-                if r.clicked() {
-                    self.select_external(tab.tty.clone());
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .small_button("×")
@@ -726,9 +735,17 @@ impl App {
                     } else {
                         ("待機中", ui.visuals().weak_text_color())
                     };
-                    ui.label(RichText::new(txt).small().color(color));
+                    Self::status_dot(ui, txt, color);
+                    Self::header_title(ui, |ui| {
+                        title_clicked = Self::title_label(ui, tab.display_name())
+                            .on_hover_text(tab.display_name())
+                            .clicked();
+                    });
                 });
             });
+            if title_clicked {
+                self.select_external(tab.tty.clone());
+            }
             Self::preview_label(ui, tab.preview_lines(3));
         });
         if register {
@@ -772,7 +789,6 @@ impl App {
                 let s = &mut self.sessions[idx];
                 ui.checkbox(&mut s.checked, "")
                     .on_hover_text("チェックすると一括送信の対象になります");
-                self.name_label(ui, idx);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.small_button("×").on_hover_text("閉じる").clicked() {
                         close = true;
@@ -790,7 +806,8 @@ impl App {
                     } else {
                         ("実行中", Color32::from_rgb(0x98, 0xc3, 0x79))
                     };
-                    ui.label(RichText::new(txt).small().color(color));
+                    Self::status_dot(ui, txt, color);
+                    Self::header_title(ui, |ui| self.name_label(ui, idx));
                 });
             });
             Self::preview_label(ui, self.sessions[idx].preview_lines(3));
@@ -818,7 +835,7 @@ impl App {
             let r = ui.add(
                 egui::TextEdit::singleline(buf)
                     .id(edit_id)
-                    .desired_width(140.0),
+                    .desired_width(ui.available_width()),
             );
             if r.lost_focus() {
                 let name = buf.trim().to_string();
@@ -830,9 +847,9 @@ impl App {
             return;
         }
         let name = self.sessions[idx].name.clone();
-        let r = ui
-            .add(egui::Label::new(RichText::new(&name).strong()).sense(egui::Sense::click()))
-            .on_hover_text("クリックで選択 / ダブルクリックで名前を変更");
+        let r = Self::title_label(ui, name.clone()).on_hover_text(format!(
+            "{name}\nクリックで選択 / ダブルクリックで名前を変更"
+        ));
         if r.clicked() {
             self.select_internal(id);
         }
@@ -893,8 +910,6 @@ impl App {
                             let tab = self.ext_tabs[i - n_int].clone();
                             ui.horizontal(|ui| {
                                 self.ext_checkbox(ui, &tab.tty);
-                                Self::title_label(ui, tab.display_name(), 150.0)
-                                    .on_hover_text(tab.display_name());
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -922,6 +937,10 @@ impl App {
                                         if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
                                             register_ext = Some(tab.tty.clone());
                                         }
+                                        Self::header_title(ui, |ui| {
+                                            Self::title_label(ui, tab.display_name())
+                                                .on_hover_text(tab.display_name());
+                                        });
                                     },
                                 );
                             });
@@ -935,10 +954,6 @@ impl App {
                         ui.horizontal(|ui| {
                             ui.checkbox(&mut s.checked, "")
                                 .on_hover_text("チェックすると一括送信の対象になります");
-                            ui.label(RichText::new(&s.name).strong());
-                            if s.exited() {
-                                ui.label(RichText::new("終了").small().color(Color32::LIGHT_RED));
-                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -955,6 +970,13 @@ impl App {
                                     if ui.small_button("★").on_hover_text("今いるディレクトリを、次回の起動時に開くよう登録します").clicked() {
                                         register = Some(s.id);
                                     }
+                                    if s.exited() {
+                                        ui.label(RichText::new("終了").small().color(Color32::LIGHT_RED));
+                                    }
+                                    Self::header_title(ui, |ui| {
+                                        Self::title_label(ui, s.name.clone())
+                                            .on_hover_text(s.name.clone());
+                                    });
                                 },
                             );
                         });

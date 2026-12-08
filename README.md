@@ -137,7 +137,7 @@ push と pull request のたびに、GitHub Actions が macOS と Linux で最�
 TM_DEMO_DIR=/tmp/tm cargo run
 ```
 
-ターミナルを開いてコマンドを送り、リスト / タイル両モードの画面を `/tmp/tm/list.png`、`/tmp/tm/tile.png` に保存して終了します。`TM_DEMO_CMD="コマンド"` を付けると、1 つ目のターミナルでそのコマンドも実行します。
+ターミナルを開いてコマンドを送り、リスト / タイル両モードの画面を `/tmp/tm/list.png`、`/tmp/tm/tile.png` に保存して終了します。`TM_DEMO_CMD="コマンド"` を付けると、1 つ目のターミナルでそのコマンドも実行します。`TM_DEMO_LIST_WIDTH=230` のように一覧の幅も変えられます。
 
 ### Linux 版の確認 (Docker)
 
