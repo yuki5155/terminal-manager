@@ -129,7 +129,7 @@ cargo fmt                    # 整形
 cargo test -- --ignored      # Terminal.app を実際に操作するテスト (macOS、ウィンドウが開きます)
 ```
 
-push と pull request のたびに、GitHub Actions が macOS と Linux でこれらを実行します。
+push と pull request のたびに、GitHub Actions が macOS と Linux で最初の 3 つ (テスト・lint・整形チェック) を実行します。
 
 ### 動作確認用デモ
 
