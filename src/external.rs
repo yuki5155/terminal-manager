@@ -188,6 +188,91 @@ on run argv
 end run
 "#;
 
+const CLOSE_SCRIPT: &str = r#"
+on run argv
+    set target to item 1 of argv
+    tell application "Terminal"
+        repeat with w in windows
+            try
+                repeat with t in tabs of w
+                    if tty of t is target then
+                        if (count of tabs of w) is 1 then
+                            close (contents of w)
+                            return "closed"
+                        else
+                            set selected of t to true
+                            set index of w to 1
+                            activate
+                            return "need-keystroke"
+                        end if
+                    end if
+                end repeat
+            end try
+        end repeat
+    end tell
+    return "notfound"
+end run
+"#;
+
+const KEYSTROKE_CLOSE: &str =
+    r#"tell application "System Events" to keystroke "w" using command down"#;
+
+/// `tty` のタブを閉じる。動いているコマンド (Claude Code など) も終了させる。
+///
+/// Terminal.app はコマンドが動いているウィンドウを閉じようとすると確認ダイアログを出すので、
+/// 先にそのタブのプロセスへ SIGHUP を送り、終わるのを待ってから閉じる。
+/// AppleScript で閉じられるのはウィンドウ単位なので、複数タブのウィンドウでは Cmd+W を送る。
+pub fn close(tty: &str) -> Result<()> {
+    hang_up(tty)?;
+    match osascript(CLOSE_SCRIPT, &[tty])?.trim() {
+        "closed" => Ok(()),
+        "need-keystroke" => osascript(KEYSTROKE_CLOSE, &[]).map(|_| ()).map_err(|_| {
+            anyhow::anyhow!(
+                "コマンドは終了しましたが、タブを閉じられませんでした。Terminal.app で Cmd+W を押して閉じてください (自動で閉じるには、アクセシビリティの許可が必要です)"
+            )
+        }),
+        _ => bail!("{tty} のタブが見つかりません"),
+    }
+}
+
+/// tty のプロセス (login 以外) に SIGHUP を送り、終わるまで最大 5 秒待つ。
+fn hang_up(tty: &str) -> Result<()> {
+    let name = tty.trim_start_matches("/dev/");
+    let pids = |name: &str| -> Vec<String> {
+        Command::new("ps")
+            .args(["-t", name, "-o", "pid=,comm="])
+            .output()
+            .map(|o| non_login_pids(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or_default()
+    };
+    let targets = pids(name);
+    if targets.is_empty() {
+        return Ok(());
+    }
+    Command::new("kill").arg("-HUP").args(&targets).status()?;
+    for _ in 0..50 {
+        if pids(name).is_empty() {
+            // シェルが終わった直後は Terminal.app 側の後片付けが残っていることがあるので少し待つ
+            thread::sleep(Duration::from_millis(300));
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    bail!("{name} のコマンドが終了しませんでした")
+}
+
+/// `ps -o pid=,comm=` の出力から、login 以外のプロセスの pid を取り出す。
+fn non_login_pids(ps: &str) -> Vec<String> {
+    ps.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let pid = f.next()?;
+            let comm = f.next()?;
+            (comm != "login" && !comm.ends_with("/login")).then(|| pid.to_string())
+        })
+        .collect()
+}
+
 /// `tty` のタブで `text` を実行する (末尾で Enter が押される)。
 pub fn send(tty: &str, text: &str) -> Result<()> {
     let r = osascript(SEND_SCRIPT, &[tty, text])?;
@@ -245,6 +330,43 @@ mod tests {
         let out = format!("/dev/ttys009{US}t{US}false{US}a{US}b{RS}");
         let tabs = parse_tabs(&out);
         assert_eq!(tabs[0].contents, format!("a{US}b"));
+    }
+
+    /// Terminal.app に自分でウィンドウを開いて、コマンド実行中のまま閉じられることを確かめる。
+    /// 画面にウィンドウが開くので、手動で `cargo test -- --ignored` を実行したときだけ動かす。
+    #[test]
+    #[ignore]
+    fn closes_busy_window_opened_by_test() {
+        let tty = osascript(
+            r#"tell application "Terminal" to tty of (do script "sleep 300")"#,
+            &[],
+        )
+        .unwrap()
+        .trim()
+        .to_string();
+        thread::sleep(Duration::from_secs(2));
+        // 同じ tty 名のウィンドウが別に残っている場合もあるので、数が 1 つ減ったかで確かめる
+        let count = || {
+            osascript(
+                r#"tell application "Terminal" to get tty of tabs of windows"#,
+                &[],
+            )
+            .unwrap()
+            .split(", ")
+            .filter(|t| t.trim() == tty)
+            .count()
+        };
+        let before = count();
+        close(&tty).unwrap();
+        thread::sleep(Duration::from_secs(2));
+        assert_eq!(count(), before - 1, "{tty} が閉じていない");
+    }
+
+    #[test]
+    fn picks_non_login_processes() {
+        let ps = "  100 login\n  101 -zsh\n  102 claude\n  103 /usr/bin/login\n";
+        assert_eq!(non_login_pids(ps), vec!["101", "102"]);
+        assert!(non_login_pids("").is_empty());
     }
 
     #[test]

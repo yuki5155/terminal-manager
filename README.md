@@ -90,6 +90,7 @@ X11 と Wayland のどちらでも動きます。
 - 画面の中身は約 1.5 秒ごとに取得して、読み取り専用で表示します
 - 送信バーから、アプリ内のターミナルと同じようにコマンドを送れます (AppleScript の `do script` を使用)
 - 「↗」で、そのタブを Terminal.app で手前に表示します
+- 「×」で、そのタブを閉じます。確認のあと、動いているコマンド (Claude Code など) を終了させてから閉じます。1 つのウィンドウに複数のタブがある場合は Cmd+W を送って閉じるので、アクセシビリティの許可が必要です (許可がないときは、コマンドだけ終了させて、閉じ方を案内します)
 - Terminal.app の仕組み上、**Enter 付きのテキストしか送れません**。「末尾で Enter」がオフのときと Ctrl+C は、Terminal.app のタブには送りません
 - 初回は macOS が「Terminal.app の操作を許可するか」を確認してきます。拒否した場合は、システム設定 → プライバシーとセキュリティ → オートメーション で許可してください
 
@@ -125,6 +126,7 @@ X11 と Wayland のどちらでも動きます。
 cargo test                   # テスト
 cargo clippy -- -D warnings  # lint
 cargo fmt                    # 整形
+cargo test -- --ignored      # Terminal.app を実際に操作するテスト (macOS、ウィンドウが開きます)
 ```
 
 push と pull request のたびに、GitHub Actions が macOS と Linux でこれらを実行します。

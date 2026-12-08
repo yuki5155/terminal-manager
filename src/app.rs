@@ -70,6 +70,10 @@ pub struct App {
     ext_send_error: Arc<Mutex<Option<String>>>,
     /// 起動時に開くターミナル
     startup: Vec<StartupEntry>,
+    /// 閉じる確認中の Terminal.app のタブ (tty)
+    pending_close: Option<String>,
+    /// 閉じる処理中の Terminal.app のタブ (一覧から先に消しておく)
+    closing: Arc<Mutex<HashSet<String>>>,
 }
 
 impl App {
@@ -98,6 +102,8 @@ impl App {
             active_ext: None,
             ext_send_error: Arc::new(Mutex::new(None)),
             startup: Vec::new(),
+            pending_close: None,
+            closing: Arc::new(Mutex::new(HashSet::new())),
         };
         // デモのときは登録内容を使わず、毎回同じ状態から始める (TM_DEMO_LOAD_STARTUP で読み込む)
         if app.demo.is_none() || std::env::var_os("TM_DEMO_LOAD_STARTUP").is_some() {
@@ -243,6 +249,81 @@ impl App {
                 let e = self.startup[i].clone();
                 self.open_session(Some(e.name), Some(&e.dir));
             }
+        });
+    }
+
+    // ---------------------------------------------------------------- Terminal.app のタブを閉じる
+
+    /// 閉じる前の確認ダイアログ。
+    fn close_confirm(&mut self, ctx: &egui::Context) {
+        let Some(tty) = self.pending_close.clone() else {
+            return;
+        };
+        let Some(tab) = self.ext_tabs.iter().find(|t| t.tty == tty).cloned() else {
+            self.pending_close = None;
+            return;
+        };
+        let mut decided: Option<bool> = None;
+        let modal = egui::Modal::new(egui::Id::unique("close_external")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Terminal.app のタブを閉じますか？");
+            ui.add_space(8.0);
+            ui.label(RichText::new(tab.display_name()).strong());
+            ui.add_space(4.0);
+            if tab.busy {
+                ui.label(
+                    RichText::new("このタブではコマンド (Claude Code など) が動いています。閉じると終了します。")
+                        .color(Color32::from_rgb(0xe5, 0xc0, 0x7b)),
+                );
+            } else {
+                ui.label("このタブのシェルを終了して、閉じます。");
+            }
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if ui
+                    .button(RichText::new("閉じる").color(Color32::LIGHT_RED))
+                    .clicked()
+                {
+                    decided = Some(true);
+                }
+                if ui.button("キャンセル").clicked() {
+                    decided = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && decided.is_none() {
+            decided = Some(false);
+        }
+        match decided {
+            Some(true) => {
+                self.pending_close = None;
+                self.close_external(tty);
+            }
+            Some(false) => self.pending_close = None,
+            None => {}
+        }
+    }
+
+    fn close_external(&mut self, tty: String) {
+        self.closing.lock().unwrap().insert(tty.clone());
+        if self.active_ext.as_ref() == Some(&tty) {
+            self.active_ext = None;
+            self.active = self.sessions.first().map(|s| s.id);
+        }
+        self.ext_checked.remove(&tty);
+        *self.ext_send_error.lock().unwrap() = None;
+        self.status = Some("Terminal.app のタブを閉じています…".into());
+        let err = Arc::clone(&self.ext_send_error);
+        let closing = Arc::clone(&self.closing);
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = external::close(&tty) {
+                *err.lock().unwrap() = Some(format!("{e:#}"));
+            }
+            // 失敗したときは一覧に戻す (成功したときは次の取得でタブが消える)
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            closing.lock().unwrap().remove(&tty);
+            ctx.request_repaint();
         });
     }
 
@@ -588,17 +669,25 @@ impl App {
         let tab = self.ext_tabs[i].clone();
         let is_active = self.active_ext.as_ref() == Some(&tab.tty);
         let mut register = false;
+        let mut close = false;
         let resp = Self::card_frame(ui, is_active)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     self.ext_checkbox(ui, &tab.tty);
-                    let r = Self::title_label(ui, tab.display_name(), 130.0)
+                    let r = Self::title_label(ui, tab.display_name(), 160.0)
                         .on_hover_text(tab.display_name());
                     if r.clicked() {
                         self.select_external(tab.tty.clone());
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .small_button("×")
+                            .on_hover_text("このタブを閉じる")
+                            .clicked()
+                        {
+                            close = true;
+                        }
                         if ui
                             .small_button("↗")
                             .on_hover_text("Terminal.app で開く")
@@ -626,6 +715,9 @@ impl App {
             .response;
         if register {
             self.register_external(&tab.tty);
+        }
+        if close {
+            self.pending_close = Some(tab.tty.clone());
         }
         if resp.interact(egui::Sense::click()).clicked() {
             self.select_external(tab.tty);
@@ -761,6 +853,7 @@ impl App {
             let mut zoom_ext = None;
             let mut register = None;
             let mut register_ext = None;
+            let mut close_ext = None;
             for i in 0..n {
                 let (r, c) = (i / cols, i % cols);
                 let min = area.min + egui::vec2(c as f32 * (w + gap), r as f32 * (h + gap));
@@ -786,11 +879,18 @@ impl App {
                             let tab = self.ext_tabs[i - n_int].clone();
                             ui.horizontal(|ui| {
                                 self.ext_checkbox(ui, &tab.tty);
-                                Self::title_label(ui, tab.display_name(), 100.0)
+                                Self::title_label(ui, tab.display_name(), 150.0)
                                     .on_hover_text(tab.display_name());
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
+                                        if ui
+                                            .small_button("×")
+                                            .on_hover_text("このタブを閉じる")
+                                            .clicked()
+                                        {
+                                            close_ext = Some(tab.tty.clone());
+                                        }
                                         if ui
                                             .small_button("↗")
                                             .on_hover_text("Terminal.app で開く")
@@ -865,6 +965,9 @@ impl App {
             if let Some(tty) = register_ext {
                 self.register_external(&tty);
             }
+            if close_ext.is_some() {
+                self.pending_close = close_ext;
+            }
             if let Some(id) = close {
                 self.close_session(id);
             }
@@ -915,6 +1018,10 @@ impl App {
             3 if elapsed > 0.5 => {
                 self.mode = Mode::Tile;
                 self.new_session();
+                // TM_DEMO_CLOSE_DIALOG があれば、閉じる確認ダイアログを出した状態で撮る (閉じはしない)
+                if std::env::var_os("TM_DEMO_CLOSE_DIALOG").is_some() {
+                    self.pending_close = self.ext_tabs.last().map(|t| t.tty.clone());
+                }
                 true
             }
             4 if elapsed > demo_wait() => {
@@ -947,13 +1054,20 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.show_external {
             let snap = self.watcher.snapshot.lock().unwrap();
-            self.ext_tabs = snap.tabs.clone();
+            let closing = self.closing.lock().unwrap();
+            self.ext_tabs = snap
+                .tabs
+                .iter()
+                .filter(|t| !closing.contains(&t.tty))
+                .cloned()
+                .collect();
             self.ext_error = snap.error.clone();
         } else {
             self.ext_tabs.clear();
             self.ext_error = None;
         }
         self.run_demo(ui);
+        self.close_confirm(&ui.ctx().clone());
         egui::Panel::top("top_bar").show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("send_bar").show(ui, |ui| self.send_bar(ui));
         match self.mode {
