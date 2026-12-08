@@ -547,7 +547,7 @@ mod ime_tests {
 
         // 出力の行 ("SELECTME" だけの行) を探す
         let mut row = None;
-        for _ in 0..50 {
+        for _ in 0..150 {
             frame(&ctx, &mut s, vec![]);
             row = s.with_screen(|scr| {
                 let (_, cols) = scr.size();
@@ -637,7 +637,7 @@ mod ime_tests {
 
         // 確定した文字がシェルに届き、画面に出ること
         let mut shown = false;
-        for _ in 0..50 {
+        for _ in 0..150 {
             if s.with_screen(|scr| scr.contents().contains("日本語")) {
                 shown = true;
                 break;

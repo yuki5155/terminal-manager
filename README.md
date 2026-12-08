@@ -32,6 +32,14 @@ cd terminal-manager
 cargo run --release
 ```
 
+### macOS: ダブルクリックで起動できるアプリにする
+
+```sh
+scripts/make-app.sh ~/Desktop   # デスクトップに「Terminal Manager.app」を作る
+```
+
+作る場所を省略すると `target/` に作ります。アプリを更新したいときは、もう一度実行してください。初めて起動したときは、Terminal.app の操作を許可するかを macOS が確認してきます。
+
 ### Linux
 
 ビルドに次のパッケージが必要です (Debian / Ubuntu の場合)。

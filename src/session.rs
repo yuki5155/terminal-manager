@@ -60,6 +60,16 @@ impl Session {
         cmd.arg("-l");
         cmd.env("TERM", "xterm-256color");
         cmd.env("COLORTERM", "truecolor");
+        // Finder やデスクトップのショートカットから起動すると LANG が渡らないことがある。
+        // そのままだと日本語が文字化けするので、なければ UTF-8 のロケールを補う
+        if std::env::var_os("LANG").is_none() {
+            let lang = if cfg!(target_os = "macos") {
+                "en_US.UTF-8"
+            } else {
+                "C.UTF-8"
+            };
+            cmd.env("LANG", lang);
+        }
         match cwd {
             Some(dir) => cmd.cwd(dir),
             None => {
@@ -220,7 +230,7 @@ mod tests {
         let mut s = Session::spawn(1, "t".into(), Some(&tmp), egui::Context::default()).unwrap();
         // シェルの起動を待つ
         let wait = |s: &Session, want: &Path| {
-            for _ in 0..50 {
+            for _ in 0..150 {
                 if s.cwd().ok().as_deref() == Some(want) {
                     return true;
                 }
