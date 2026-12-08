@@ -73,23 +73,32 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     selection_menu(ui, session, &response);
 
     if response.hovered() {
-        // 少しずつ届くスクロール量を貯めて、1 行分を超えたらスクロールする
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         let acc_id = id.with("scroll_acc");
-        let acc = ui.data_mut(|d| {
-            let acc = d.get_temp_mut_or_default::<f32>(acc_id);
-            *acc += dy;
-            *acc
-        });
-        let lines = (acc / ch).trunc() as i64;
-        if lines != 0 {
-            ui.data_mut(|d| d.insert_temp(acc_id, acc - lines as f32 * ch));
-            session.with_screen_mut(|s| {
-                let cur = s.scrollback() as i64;
-                s.set_scrollback((cur + lines).max(0) as usize);
+        let (pos, len) = session.with_screen(|s| (s.scrollback(), s.scrollback_len()));
+        // 上に回して過去の出力がまだある、または下に回して過去を表示中なら、ターミナルをスクロールする。
+        // それ以外 (最新の画面で下に回したときなど) は、外側 (タイル全体) のスクロールに回す
+        let terminal_scrolls = (dy > 0.0 && pos < len) || (dy < 0.0 && pos > 0);
+        if terminal_scrolls {
+            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+            // 少しずつ届くスクロール量を貯めて、1 行分を超えたらスクロールする
+            let acc = ui.data_mut(|d| {
+                let acc = d.get_temp_mut_or_default::<f32>(acc_id);
+                *acc += dy;
+                *acc
             });
-            // 表示がずれるので、選択は解除する
-            session.selection = None;
+            let lines = (acc / ch).trunc() as i64;
+            if lines != 0 {
+                ui.data_mut(|d| d.insert_temp(acc_id, acc - lines as f32 * ch));
+                session.with_screen_mut(|s| {
+                    let cur = s.scrollback() as i64;
+                    s.set_scrollback((cur + lines).max(0) as usize);
+                });
+                // 表示がずれるので、選択は解除する
+                session.selection = None;
+            }
+        } else if dy != 0.0 {
+            ui.data_mut(|d| d.insert_temp(acc_id, 0.0f32));
         }
     }
 
@@ -405,7 +414,8 @@ pub fn show_text(ui: &mut Ui, text: &str) -> Response {
 
     // 選択できるラベルで表示して、ドラッグで選んで Cmd+C (Linux は Ctrl+C) でコピーできるようにする
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-    child.set_clip_rect(inner);
+    // 外側 (スクロール領域など) の表示範囲からはみ出して描かないよう、狭めるだけにする
+    child.shrink_clip_rect(inner);
     let label = child.add(
         egui::Label::new(egui::RichText::new(visible).font(font).color(DEFAULT_FG))
             .extend()
@@ -529,6 +539,89 @@ mod ime_tests {
         });
         out.textures_delta.clear();
         out
+    }
+
+    /// 縦にスクロールする領域の一番上にターミナル (高さ 300) を置き、その下に余白を足した 1 フレーム。
+    /// スクロール量 (外側がどれだけ下に動いたか) を返す。
+    fn scroll_frame(ctx: &egui::Context, session: &mut Session, events: Vec<Event>) -> f32 {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+            events,
+            ..Default::default()
+        };
+        let mut offset = 0.0;
+        let mut out = ctx.run_ui(input, |ui| {
+            let o = egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.allocate_ui(Vec2::new(600.0, 300.0), |ui| {
+                        ui.set_min_size(Vec2::new(600.0, 300.0));
+                        show(ui, session, true);
+                    });
+                    ui.allocate_space(Vec2::new(600.0, 1000.0));
+                });
+            offset = o.state.offset().y;
+        });
+        out.textures_delta.clear();
+        offset
+    }
+
+    /// ターミナルの上でホイールを回して、何フレームか進める (スクロールは数フレームかけて滑らかに動く)。
+    fn wheel(ctx: &egui::Context, session: &mut Session, dy: f32) -> f32 {
+        let pos = Pos2::new(300.0, 150.0);
+        scroll_frame(ctx, session, vec![Event::PointerMoved(pos)]);
+        scroll_frame(
+            ctx,
+            session,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, dy),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            }],
+        );
+        let mut offset = 0.0;
+        for _ in 0..30 {
+            offset = scroll_frame(ctx, session, vec![]);
+        }
+        offset
+    }
+
+    #[test]
+    fn wheel_goes_to_outer_scroll_unless_terminal_has_history() {
+        let ctx = egui::Context::default();
+        let mut s = Session::spawn(1, "t".into(), None, ctx.clone()).unwrap();
+        scroll_frame(&ctx, &mut s, vec![]);
+
+        // 過去の出力がないので、下に回すと外側がスクロールする
+        let offset = wheel(&ctx, &mut s, -200.0);
+        assert!(offset > 0.0, "外側がスクロールすること (offset={offset})");
+        // 外側を一番上に戻す
+        let back = wheel(&ctx, &mut s, 2000.0);
+        assert_eq!(back, 0.0);
+
+        // 画面からあふれるほど出力して、過去の出力を作る
+        s.send_text("seq 1 300", true);
+        for _ in 0..150 {
+            scroll_frame(&ctx, &mut s, vec![]);
+            if s.with_screen(|scr| scr.scrollback_len() > 50) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(
+            s.with_screen(|scr| scr.scrollback_len() > 50),
+            "過去の出力ができること"
+        );
+
+        // 上に回すとターミナルがさかのぼり、外側は動かない
+        let offset = wheel(&ctx, &mut s, 200.0);
+        assert!(
+            s.with_screen(|scr| scr.scrollback()) > 0,
+            "ターミナルがさかのぼること"
+        );
+        assert_eq!(offset, 0.0, "外側は動かないこと");
     }
 
     fn copied_text(out: &egui::FullOutput) -> Option<String> {

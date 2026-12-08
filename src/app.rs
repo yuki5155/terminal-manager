@@ -861,12 +861,9 @@ impl App {
                 });
                 return;
             }
-            let cols = (n as f32).sqrt().ceil() as usize;
-            let rows = n.div_ceil(cols);
-            let gap = 6.0;
-            let area = ui.available_rect_before_wrap();
-            let w = (area.width() - gap * (cols as f32 - 1.0)) / cols as f32;
-            let h = (area.height() - gap * (rows as f32 - 1.0)) / rows as f32;
+            let gap = TILE_GAP;
+            let avail = ui.available_size();
+            let (cols, _rows, w, h, total_h) = tile_layout(n, avail);
 
             let mut close = None;
             let mut zoom = None;
@@ -874,6 +871,11 @@ impl App {
             let mut register = None;
             let mut register_ext = None;
             let mut close_ext = None;
+            // タイルが入りきらないときは縦にスクロールする
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+            let (_, area) = ui.allocate_space(egui::vec2(avail.x, total_h));
             for i in 0..n {
                 let (r, c) = (i / cols, i % cols);
                 let min = area.min + egui::vec2(c as f32 * (w + gap), r as f32 * (h + gap));
@@ -976,6 +978,7 @@ impl App {
                         }
                     });
             }
+                });
             if let Some(id) = zoom {
                 self.select_internal(id);
                 self.mode = Mode::List;
@@ -998,6 +1001,27 @@ impl App {
             }
         });
     }
+}
+
+const TILE_GAP: f32 = 6.0;
+/// タイル 1 枚の最小の大きさ。これより小さくなるなら、下に並べてスクロールする
+const TILE_MIN: egui::Vec2 = egui::vec2(520.0, 320.0);
+
+/// `n` 枚のタイルを `avail` の中に並べるときの (列数, 行数, 幅, 高さ, 全体の高さ)。
+/// 幅が足りる限り列を増やし、入りきらない行は下にはみ出させる (スクロールで見る)。
+fn tile_layout(n: usize, avail: egui::Vec2) -> (usize, usize, f32, f32, f32) {
+    let n = n.max(1);
+    // 正方形に近い並び (従来どおり) を基本に、最小の幅を割らない列数まで減らす
+    let fit_cols = ((avail.x + TILE_GAP) / (TILE_MIN.x + TILE_GAP))
+        .floor()
+        .max(1.0) as usize;
+    let cols = ((n as f32).sqrt().ceil() as usize).min(fit_cols).max(1);
+    let rows = n.div_ceil(cols);
+    let w = (avail.x - TILE_GAP * (cols as f32 - 1.0)) / cols as f32;
+    let fit_h = (avail.y - TILE_GAP * (rows as f32 - 1.0)) / rows as f32;
+    let h = fit_h.max(TILE_MIN.y);
+    let total_h = h * rows as f32 + TILE_GAP * (rows as f32 - 1.0);
+    (cols, rows, w, h, total_h)
 }
 
 /// 「★ 起動時に開く」メニューで行われた操作。
@@ -1367,6 +1391,25 @@ mod tests {
             !egui::Popup::is_any_open(&ctx),
             "メニューの外をクリックすると閉じること"
         );
+    }
+
+    #[test]
+    fn tile_layout_fits_when_few_and_scrolls_when_many() {
+        let avail = egui::vec2(1600.0, 900.0);
+        // 4 枚なら 2×2 で画面に収まる
+        let (cols, rows, w, h, total) = tile_layout(4, avail);
+        assert_eq!((cols, rows), (2, 2));
+        assert!(w >= TILE_MIN.x && h >= TILE_MIN.y);
+        assert!(total <= avail.y + 0.5);
+        // 9 枚だと最小の高さを割るので、全体が画面より高くなる (スクロールする)
+        let (cols, rows, _, h, total) = tile_layout(9, avail);
+        assert_eq!((cols, rows), (3, 3));
+        assert_eq!(h, TILE_MIN.y);
+        assert!(total > avail.y);
+        // 狭い画面では列を減らす
+        let (cols, _, w, _, _) = tile_layout(4, egui::vec2(900.0, 900.0));
+        assert_eq!(cols, 1);
+        assert!(w >= TILE_MIN.x);
     }
 
     #[test]
