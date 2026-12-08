@@ -228,89 +228,14 @@ impl App {
     }
 
     fn startup_menu(&mut self, ui: &mut egui::Ui) {
-        let label = format!("★ 起動時に開く ({})", self.startup.len());
-        ui.menu_button(label, |ui| {
-            if self.startup.is_empty() {
-                ui.label("まだ登録がありません。");
-                ui.label(
-                    RichText::new("各ターミナルの ★ ボタンで、今いるディレクトリを登録できます。")
-                        .small()
-                        .weak(),
-                );
-                return;
-            }
-            ui.label(
-                RichText::new("次回の起動時に、この順で開きます")
-                    .small()
-                    .weak(),
-            );
-            let mut remove = None;
-            let mut open = None;
-            let mut changed = false;
-            for (i, e) in self.startup.iter_mut().enumerate() {
-                if i > 0 {
-                    ui.separator();
-                }
-                ui.horizontal(|ui| {
-                    if ui.small_button("×").on_hover_text("登録を外す").clicked() {
-                        remove = Some(i);
-                    }
-                    if ui
-                        .small_button("開く")
-                        .on_hover_text("今すぐ開く")
-                        .clicked()
-                    {
-                        open = Some(i);
-                    }
-                    ui.label(RichText::new(&e.name).strong());
-                    ui.label(RichText::new(e.dir.display().to_string()).small().weak());
-                });
-                // Claude Code を自動で起動する設定
-                ui.horizontal(|ui| {
-                    ui.add_space(20.0);
-                    changed |= ui
-                        .checkbox(&mut e.claude.enabled, "Claude Code を起動")
-                        .on_hover_text("開いたターミナルで claude を実行します")
-                        .changed();
-                    ui.add_enabled_ui(e.claude.enabled, |ui| {
-                        changed |= ui
-                            .checkbox(&mut e.claude.auto_mode, "auto モード")
-                            .on_hover_text("--permission-mode auto")
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut e.claude.remote_control, "Remote Control")
-                            .on_hover_text(format!("--remote-control '{}'", e.name))
-                            .changed();
-                        changed |= ui
-                            .checkbox(&mut e.claude.continue_last, "前回の会話を続ける")
-                            .on_hover_text("--continue (このディレクトリの最後の会話を再開)")
-                            .changed();
-                    });
-                });
-                if let Some(cmd) = e.startup_command() {
-                    ui.horizontal(|ui| {
-                        ui.add_space(20.0);
-                        ui.label(
-                            RichText::new(format!("実行するコマンド: {cmd}"))
-                                .small()
-                                .monospace()
-                                .weak(),
-                        );
-                    });
-                }
-            }
-            if let Some(i) = remove {
-                self.startup.remove(i);
-                self.save_startup();
-            }
-            if let Some(i) = open {
-                let e = self.startup[i].clone();
-                self.open_entry(&e);
-            }
-            if changed {
-                self.save_startup();
-            }
-        });
+        let action = startup_menu_button(ui, &mut self.startup);
+        if action.removed || action.changed {
+            self.save_startup();
+        }
+        if let Some(i) = action.open {
+            let e = self.startup[i].clone();
+            self.open_entry(&e);
+        }
     }
 
     // ---------------------------------------------------------------- Terminal.app のタブを閉じる
@@ -1075,6 +1000,106 @@ impl App {
     }
 }
 
+/// 「★ 起動時に開く」メニューで行われた操作。
+#[derive(Default)]
+struct StartupMenuAction {
+    /// 「開く」を押した登録
+    open: Option<usize>,
+    /// 登録を外した
+    removed: bool,
+    /// オプションを変えた
+    changed: bool,
+}
+
+/// 「★ 起動時に開く」メニュー。登録の削除とオプションの変更は `entries` に直接反映する。
+fn startup_menu_button(ui: &mut egui::Ui, entries: &mut Vec<StartupEntry>) -> StartupMenuAction {
+    let mut action = StartupMenuAction::default();
+    let label = format!("★ 起動時に開く ({})", entries.len());
+    // チェックボックスを押すたびに閉じないよう、メニューの外をクリックしたときだけ閉じる
+    let config = egui::containers::menu::MenuConfig::new()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+    egui::containers::menu::MenuButton::new(label)
+        .config(config)
+        .ui(ui, |ui| {
+            if entries.is_empty() {
+                ui.label("まだ登録がありません。");
+                ui.label(
+                    RichText::new("各ターミナルの ★ ボタンで、今いるディレクトリを登録できます。")
+                        .small()
+                        .weak(),
+                );
+                return;
+            }
+            ui.label(
+                RichText::new("次回の起動時に、この順で開きます")
+                    .small()
+                    .weak(),
+            );
+            let mut remove = None;
+            for (i, e) in entries.iter_mut().enumerate() {
+                if i > 0 {
+                    ui.separator();
+                }
+                ui.horizontal(|ui| {
+                    if ui.small_button("×").on_hover_text("登録を外す").clicked() {
+                        remove = Some(i);
+                    }
+                    if ui
+                        .small_button("開く")
+                        .on_hover_text("今すぐ開く")
+                        .clicked()
+                    {
+                        action.open = Some(i);
+                    }
+                    ui.label(RichText::new(&e.name).strong());
+                    ui.label(RichText::new(e.dir.display().to_string()).small().weak());
+                });
+                // Claude Code を自動で起動する設定
+                ui.horizontal(|ui| {
+                    ui.add_space(20.0);
+                    action.changed |= ui
+                        .checkbox(&mut e.claude.enabled, "Claude Code を起動")
+                        .on_hover_text("開いたターミナルで claude を実行します")
+                        .changed();
+                    ui.add_enabled_ui(e.claude.enabled, |ui| {
+                        action.changed |= ui
+                            .checkbox(&mut e.claude.auto_mode, "auto モード")
+                            .on_hover_text("--permission-mode auto")
+                            .changed();
+                        action.changed |= ui
+                            .checkbox(&mut e.claude.remote_control, "Remote Control")
+                            .on_hover_text(format!("--remote-control '{}'", e.name))
+                            .changed();
+                        action.changed |= ui
+                            .checkbox(&mut e.claude.continue_last, "前回の会話を続ける")
+                            .on_hover_text("--continue (このディレクトリの最後の会話を再開)")
+                            .changed();
+                    });
+                });
+                if let Some(cmd) = e.startup_command() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(20.0);
+                        ui.label(
+                            RichText::new(format!("実行するコマンド: {cmd}"))
+                                .small()
+                                .monospace()
+                                .weak(),
+                        );
+                    });
+                }
+            }
+            if let Some(i) = remove {
+                entries.remove(i);
+                action.removed = true;
+            }
+            if action.open.is_some() {
+                // 開いたターミナルが見えるよう、メニューは閉じる
+                ui.close();
+            }
+        });
+    action
+}
+
 impl App {
     /// `TM_DEMO_DIR` 指定時の自動操作 (動作確認用)。
     fn run_demo(&mut self, ui: &egui::Ui) {
@@ -1254,6 +1279,94 @@ mod tests {
         frame(ctx, vec![press(true)]);
         let (card, button, _, _) = frame(ctx, vec![press(false)]);
         (card, button)
+    }
+
+    /// 「★ 起動時に開く」メニューを表示する 1 フレーム。メニューのボタンの位置を返す。
+    fn menu_frame(
+        ctx: &egui::Context,
+        entries: &mut Vec<StartupEntry>,
+        events: Vec<Event>,
+    ) -> Rect {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            events,
+            ..Default::default()
+        };
+        let mut button = Rect::NOTHING;
+        let mut full = ctx.run_ui(input, |ui| {
+            let before = ui.cursor().min;
+            startup_menu_button(ui, entries);
+            button = Rect::from_min_max(before, ui.min_rect().max);
+        });
+        full.textures_delta.clear();
+        button
+    }
+
+    fn click(ctx: &egui::Context, entries: &mut Vec<StartupEntry>, pos: Pos2) {
+        let press = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        menu_frame(ctx, entries, vec![Event::PointerMoved(pos)]);
+        menu_frame(ctx, entries, vec![press(true)]);
+        menu_frame(ctx, entries, vec![press(false)]);
+        menu_frame(ctx, entries, vec![]);
+    }
+
+    /// 開いているメニュー (前面のレイヤー) の範囲。
+    fn open_menu_rect(ctx: &egui::Context) -> Option<Rect> {
+        ctx.memory(|m| {
+            m.layer_ids()
+                .filter(|l| l.order == egui::Order::Foreground)
+                .find_map(|l| m.area_rect(l.id))
+        })
+    }
+
+    #[test]
+    fn startup_menu_stays_open_while_toggling_options() {
+        let ctx = egui::Context::default();
+        let mut entries = vec![StartupEntry::new("proj".into(), "/tmp".into())];
+        let button = menu_frame(&ctx, &mut entries, vec![]);
+        click(&ctx, &mut entries, button.center());
+        assert!(egui::Popup::is_any_open(&ctx), "ボタンでメニューが開くこと");
+        let menu = open_menu_rect(&ctx).unwrap();
+
+        // 「Claude Code を起動」の文字の上を、上から順にクリックして探す
+        // (左端は上の行の「×」「開く」ボタンと重なるので、少し右をクリックする)
+        let mut y = menu.top() + 4.0;
+        while !entries[0].claude.enabled && y < menu.bottom() {
+            click(&ctx, &mut entries, Pos2::new(menu.left() + 80.0, y));
+            assert!(
+                egui::Popup::is_any_open(&ctx),
+                "メニューの中をクリックしても閉じないこと"
+            );
+            y += 4.0;
+        }
+        assert!(entries[0].claude.enabled, "チェックボックスが押せること");
+
+        // 続けて別のチェックボックス (auto モード) も押せる
+        let mut y = menu.top() + 4.0;
+        while !entries[0].claude.auto_mode && y < menu.bottom() {
+            click(&ctx, &mut entries, Pos2::new(menu.left() + 190.0, y));
+            y += 4.0;
+        }
+        assert!(
+            entries[0].claude.auto_mode,
+            "続けて別のオプションも押せること"
+        );
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "押したあともメニューが開いたままのこと"
+        );
+
+        // メニューの外をクリックすると閉じる
+        click(&ctx, &mut entries, Pos2::new(780.0, 580.0));
+        assert!(
+            !egui::Popup::is_any_open(&ctx),
+            "メニューの外をクリックすると閉じること"
+        );
     }
 
     #[test]
