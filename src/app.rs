@@ -106,7 +106,9 @@ impl App {
             closing: Arc::new(Mutex::new(HashSet::new())),
         };
         // デモのときは登録内容を使わず、毎回同じ状態から始める (TM_DEMO_LOAD_STARTUP で読み込む)
-        if app.demo.is_none() || std::env::var_os("TM_DEMO_LOAD_STARTUP").is_some() {
+        // テストでは普段使いの登録ファイルを読まない
+        if !cfg!(test) && (app.demo.is_none() || std::env::var_os("TM_DEMO_LOAD_STARTUP").is_some())
+        {
             app.startup = startup::load();
         }
         if app.startup.is_empty() {
@@ -1436,5 +1438,147 @@ mod tests {
         let pos = Pos2::new(preview_rect.left() + 10.0, preview_rect.center().y);
         let (card, _) = click_at(&ctx, pos);
         assert!(card, "プレビューをクリックしてもカードが選択されること");
+    }
+}
+
+#[cfg(test)]
+mod tile_scroll_tests {
+    use super::*;
+    use egui::{Event, Pos2, RawInput, Rect};
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1200.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| app.tile_mode(ui));
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn terminal_in_tile_scrolls_back_with_wheel() {
+        let ctx = egui::Context::default();
+        let mut app = App::new(ctx.clone());
+        app.show_external = false;
+        app.watcher
+            .enabled
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        app.mode = Mode::Tile;
+        // タイル全体がスクロールできるくらい (6 枚) 並べる
+        for _ in 0..5 {
+            app.new_session();
+        }
+        frame(&ctx, &mut app, vec![]);
+
+        app.sessions[0].send_text("seq 1 300", true);
+        for _ in 0..150 {
+            frame(&ctx, &mut app, vec![]);
+            if app.sessions[0].with_screen(|s| s.scrollback_len() > 50) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(app.sessions[0].with_screen(|s| s.scrollback_len() > 50));
+
+        // 左上のタイル (1 つ目のターミナル) の真ん中でホイールを上に回す
+        let pos = Pos2::new(300.0, 200.0);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(pos)]);
+        frame(
+            &ctx,
+            &mut app,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 200.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        let pos_back = app.sessions[0].with_screen(|s| s.scrollback());
+        assert!(pos_back > 0, "タイルの中のターミナルがさかのぼること");
+    }
+
+    fn wheel_up_on_first_tile(ctx: &egui::Context, app: &mut App) {
+        let pos = Pos2::new(300.0, 200.0);
+        frame(ctx, app, vec![Event::PointerMoved(pos)]);
+        frame(
+            ctx,
+            app,
+            vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 200.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: Default::default(),
+            }],
+        );
+        for _ in 0..30 {
+            frame(ctx, app, vec![]);
+        }
+    }
+
+    fn wait_for(ctx: &egui::Context, app: &mut App, text: &str) -> bool {
+        for _ in 0..150 {
+            frame(ctx, app, vec![]);
+            if app.sessions[0].with_screen(|s| s.contents().contains(text)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        false
+    }
+
+    fn tile_app(ctx: &egui::Context) -> App {
+        let mut app = App::new(ctx.clone());
+        app.show_external = false;
+        app.watcher
+            .enabled
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        app.mode = Mode::Tile;
+        frame(ctx, &mut app, vec![]);
+        app
+    }
+
+    /// Claude Code のように、マウス操作を受け取るアプリにはホイール操作がそのまま届く
+    #[test]
+    fn wheel_is_sent_to_app_using_mouse() {
+        let ctx = egui::Context::default();
+        let mut app = tile_app(&ctx);
+        // マウス操作 (SGR 形式) を有効にして、届いた入力を見える形で表示する
+        app.sessions[0].send_text(
+            "printf '\\033[?1000h\\033[?1006h'; echo RE''ADY; cat -v",
+            true,
+        );
+        assert!(wait_for(&ctx, &mut app, "READY"));
+        assert!(
+            app.sessions[0]
+                .with_screen(|s| s.mouse_protocol_mode() != vt100::MouseProtocolMode::None)
+        );
+        wheel_up_on_first_tile(&ctx, &mut app);
+        // cat -v は改行まで表示しないので Enter を送る
+        app.sessions[0].write(b"\r");
+        assert!(
+            wait_for(&ctx, &mut app, "^[[<64;"),
+            "ホイール (上) の操作がアプリに届くこと"
+        );
+        app.sessions[0].write(&[0x03]);
+    }
+
+    /// less のように画面全体を使うアプリには、上矢印キーとして届く
+    #[test]
+    fn wheel_is_sent_as_arrow_keys_on_alternate_screen() {
+        let ctx = egui::Context::default();
+        let mut app = tile_app(&ctx);
+        app.sessions[0].send_text("printf '\\033[?1049h'; echo RE''ADY; cat -v", true);
+        assert!(wait_for(&ctx, &mut app, "READY"));
+        assert!(app.sessions[0].with_screen(|s| s.alternate_screen()));
+        wheel_up_on_first_tile(&ctx, &mut app);
+        app.sessions[0].write(b"\r");
+        assert!(wait_for(&ctx, &mut app, "^[[A"), "上矢印キーとして届くこと");
+        app.sessions[0].write(&[0x03]);
     }
 }

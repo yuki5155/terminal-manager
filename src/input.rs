@@ -78,6 +78,36 @@ fn ctrl_byte(key: Key) -> Option<u8> {
     }
 }
 
+/// マウスのホイール操作を、端末のアプリ (Claude Code や vim など) に送るバイト列にする。
+/// `row` と `col` はマウスがあるセル (0 始まり)。アプリが要求した形式 (`encoding`) に合わせる。
+pub fn wheel_bytes(
+    up: bool,
+    row: u16,
+    col: u16,
+    encoding: vt100::MouseProtocolEncoding,
+) -> Vec<u8> {
+    // ホイールは「ボタン 64 (上) / 65 (下)」として送る
+    let button: u32 = if up { 64 } else { 65 };
+    let (x, y) = (u32::from(col) + 1, u32::from(row) + 1);
+    match encoding {
+        vt100::MouseProtocolEncoding::Sgr => format!("\x1b[<{button};{x};{y}M").into_bytes(),
+        vt100::MouseProtocolEncoding::Utf8 => {
+            let mut out = b"\x1b[M".to_vec();
+            for v in [button + 32, x + 32, y + 32] {
+                let c = char::from_u32(v).unwrap_or(' ');
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+            out
+        }
+        vt100::MouseProtocolEncoding::Default => {
+            // 1 バイトで表せる範囲 (223 まで) に収める
+            let clamp = |v: u32| (v + 32).min(255) as u8;
+            vec![0x1b, b'[', b'M', clamp(button), clamp(x), clamp(y)]
+        }
+    }
+}
+
 /// 貼り付けるテキストを変換する。ブラケットペーストが有効なら前後を囲む。
 pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     let body = text.replace("\r\n", "\r").replace('\n', "\r");
@@ -138,6 +168,24 @@ mod tests {
         assert_eq!(
             key_to_bytes(Key::Tab, shift, false),
             Some(b"\x1b[Z".to_vec())
+        );
+    }
+
+    #[test]
+    fn wheel_sequences() {
+        use vt100::MouseProtocolEncoding as E;
+        assert_eq!(wheel_bytes(true, 4, 9, E::Sgr), b"\x1b[<64;10;5M".to_vec());
+        assert_eq!(wheel_bytes(false, 0, 0, E::Sgr), b"\x1b[<65;1;1M".to_vec());
+        assert_eq!(
+            wheel_bytes(true, 4, 9, E::Default),
+            vec![0x1b, b'[', b'M', 96, 42, 37]
+        );
+        // UTF-8 形式では、大きな座標も 1 文字で表す
+        let b = wheel_bytes(false, 0, 200, E::Utf8);
+        assert_eq!(&b[..3], b"\x1b[M");
+        assert_eq!(
+            String::from_utf8(b[3..].to_vec()).unwrap().chars().count(),
+            3
         );
     }
 

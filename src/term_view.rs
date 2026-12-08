@@ -73,33 +73,7 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
     selection_menu(ui, session, &response);
 
     if response.hovered() {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        let acc_id = id.with("scroll_acc");
-        let (pos, len) = session.with_screen(|s| (s.scrollback(), s.scrollback_len()));
-        // 上に回して過去の出力がまだある、または下に回して過去を表示中なら、ターミナルをスクロールする。
-        // それ以外 (最新の画面で下に回したときなど) は、外側 (タイル全体) のスクロールに回す
-        let terminal_scrolls = (dy > 0.0 && pos < len) || (dy < 0.0 && pos > 0);
-        if terminal_scrolls {
-            ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
-            // 少しずつ届くスクロール量を貯めて、1 行分を超えたらスクロールする
-            let acc = ui.data_mut(|d| {
-                let acc = d.get_temp_mut_or_default::<f32>(acc_id);
-                *acc += dy;
-                *acc
-            });
-            let lines = (acc / ch).trunc() as i64;
-            if lines != 0 {
-                ui.data_mut(|d| d.insert_temp(acc_id, acc - lines as f32 * ch));
-                session.with_screen_mut(|s| {
-                    let cur = s.scrollback() as i64;
-                    s.set_scrollback((cur + lines).max(0) as usize);
-                });
-                // 表示がずれるので、選択は解除する
-                session.selection = None;
-            }
-        } else if dy != 0.0 {
-            ui.data_mut(|d| d.insert_temp(acc_id, 0.0f32));
-        }
+        handle_wheel(ui, session, id, ch, response.hover_pos().map(&cell_at));
     }
 
     if focused {
@@ -111,6 +85,82 @@ pub fn show(ui: &mut Ui, session: &mut Session, mono: bool) -> Response {
 
     paint(ui, session, rect, inner.min, cw, ch, &font, focused, mono);
     response
+}
+
+/// ターミナルの上でのホイール操作。
+///
+/// - 端末のアプリがマウスを使う設定 (Claude Code など) なら、ホイール操作をそのアプリに送る
+/// - 画面全体を使うアプリ (less など、代替画面) なら、上下の矢印キーとして送る
+/// - 普通のシェルなら、過去の出力をさかのぼる。さかのぼれないときは、外側 (タイル全体) のスクロールに回す
+fn handle_wheel(
+    ui: &Ui,
+    session: &mut Session,
+    id: egui::Id,
+    ch: f32,
+    pointer_cell: Option<selection::Cell>,
+) {
+    let dy = ui.input(|i| i.smooth_scroll_delta.y);
+    let acc_id = id.with("scroll_acc");
+    let (pos, len, alt, mouse, encoding, app_cursor) = session.with_screen(|s| {
+        (
+            s.scrollback(),
+            s.scrollback_len(),
+            s.alternate_screen(),
+            s.mouse_protocol_mode() != vt100::MouseProtocolMode::None,
+            s.mouse_protocol_encoding(),
+            s.application_cursor(),
+        )
+    });
+    let to_app = mouse || alt;
+    // 上に回して過去の出力がまだある、または下に回して過去を表示中なら、ターミナルをスクロールする
+    let terminal_scrolls = (dy > 0.0 && pos < len) || (dy < 0.0 && pos > 0);
+    if !to_app && !terminal_scrolls {
+        if dy != 0.0 {
+            ui.data_mut(|d| d.insert_temp(acc_id, 0.0f32));
+        }
+        return;
+    }
+    if dy == 0.0 {
+        return;
+    }
+    // 外側 (タイル全体) が一緒にスクロールしないよう、ここで使い切る
+    ui.input_mut(|i| i.smooth_scroll_delta.y = 0.0);
+
+    // 少しずつ届くスクロール量を貯めて、1 行分を超えたらスクロールする
+    let acc = ui.data_mut(|d| {
+        let acc = d.get_temp_mut_or_default::<f32>(acc_id);
+        *acc += dy;
+        *acc
+    });
+    let lines = (acc / ch).trunc() as i64;
+    if lines == 0 {
+        return;
+    }
+    ui.data_mut(|d| d.insert_temp(acc_id, acc - lines as f32 * ch));
+    let up = lines > 0;
+    let count = lines.unsigned_abs().min(20) as usize;
+
+    if to_app {
+        let bytes: Vec<u8> = if mouse {
+            let (row, col) = pointer_cell.unwrap_or((0, 0));
+            input::wheel_bytes(up, row, col, encoding)
+        } else {
+            let key = if up {
+                egui::Key::ArrowUp
+            } else {
+                egui::Key::ArrowDown
+            };
+            input::key_to_bytes(key, egui::Modifiers::default(), app_cursor).unwrap_or_default()
+        };
+        session.write(&bytes.repeat(count));
+    } else {
+        session.with_screen_mut(|s| {
+            let cur = s.scrollback() as i64;
+            s.set_scrollback((cur + lines).max(0) as usize);
+        });
+        // 表示がずれるので、選択は解除する
+        session.selection = None;
+    }
 }
 
 /// ドラッグで範囲を選び、ダブルクリックで単語を選ぶ。クリックだけなら選択を解除する。
