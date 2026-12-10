@@ -447,30 +447,37 @@ fn paint_preedit(
     );
 }
 
-/// 外部ターミナル (Terminal.app) の画面の文字を、読み取り専用で表示する。下端に合わせて収まる行だけ描く。
-pub fn show_text(ui: &mut Ui, text: &str) -> Response {
+/// 外部ターミナル (Terminal.app) の画面の文字を、読み取り専用で表示する。
+/// タイルより長いときはホイールでスクロールできる。普段は一番下 (最新) を表示し、
+/// 上にスクロールして読んでいる間はその位置を保つ。`id_salt` はタブごとに変える (スクロール位置の保存用)。
+pub fn show_text(
+    ui: &mut Ui,
+    text: &str,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+) -> Response {
     let rect = ui.available_rect_before_wrap();
     let response = ui.allocate_rect(rect, Sense::click());
     ui.painter_at(rect)
         .rect_filled(rect, CornerRadius::ZERO, DEFAULT_BG);
 
     let font = FontId::new(FONT_SIZE, FontFamily::Monospace);
-    let ch = ui.fonts_mut(|f| f.row_height(&font));
     let inner = rect.shrink(4.0);
-    let max_rows = (inner.height() / ch).floor().max(1.0) as usize;
-    let lines: Vec<&str> = text.lines().collect();
-    let start = lines.len().saturating_sub(max_rows);
-    let visible = lines[start..].join("\n");
-
-    // 選択できるラベルで表示して、ドラッグで選んで Cmd+C (Linux は Ctrl+C) でコピーできるようにする
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-    // 外側 (スクロール領域など) の表示範囲からはみ出して描かないよう、狭めるだけにする
+    // 外側の表示範囲からはみ出して描かないよう、狭めるだけにする
     child.shrink_clip_rect(inner);
-    let label = child.add(
-        egui::Label::new(egui::RichText::new(visible).font(font).color(DEFAULT_FG))
-            .extend()
-            .selectable(true),
-    );
+    let label = egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .auto_shrink(false)
+        .stick_to_bottom(true)
+        .show(&mut child, |ui| {
+            // 選択できるラベルで表示して、ドラッグで選んで Cmd+C (Linux は Ctrl+C) でコピーできるようにする
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).font(font).color(DEFAULT_FG))
+                    .extend()
+                    .selectable(true),
+            )
+        })
+        .inner;
     if label.clicked() {
         response.clone().union(label)
     } else {

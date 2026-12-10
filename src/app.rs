@@ -581,7 +581,7 @@ impl App {
                                 let _ = external::focus(&tab.tty);
                             }
                         });
-                        term_view::show_text(ui, &tab.contents);
+                        term_view::show_text(ui, &tab.contents, ("list", &tab.tty));
                     }
                     None => {
                         ui.centered_and_justified(|ui| {
@@ -932,7 +932,7 @@ impl App {
                                     },
                                 );
                             });
-                            if term_view::show_text(ui, &tab.contents).clicked() {
+                            if term_view::show_text(ui, &tab.contents, ("tile", &tab.tty)).clicked() {
                                 self.active_ext = Some(tab.tty.clone());
                                 self.active = None;
                             }
