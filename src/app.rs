@@ -864,8 +864,8 @@ impl App {
                 return;
             }
             let gap = TILE_GAP;
-            let avail = ui.available_size();
-            let (cols, _rows, w, h, total_h) = tile_layout(n, avail);
+            let area = ui.available_rect_before_wrap();
+            let (cols, _rows, w, h) = tile_layout(n, area.size());
 
             let mut close = None;
             let mut zoom = None;
@@ -873,11 +873,6 @@ impl App {
             let mut register = None;
             let mut register_ext = None;
             let mut close_ext = None;
-            // タイルが入りきらないときは縦にスクロールする
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-            let (_, area) = ui.allocate_space(egui::vec2(avail.x, total_h));
             for i in 0..n {
                 let (r, c) = (i / cols, i % cols);
                 let min = area.min + egui::vec2(c as f32 * (w + gap), r as f32 * (h + gap));
@@ -980,7 +975,6 @@ impl App {
                         }
                     });
             }
-                });
             if let Some(id) = zoom {
                 self.select_internal(id);
                 self.mode = Mode::List;
@@ -1006,24 +1000,35 @@ impl App {
 }
 
 const TILE_GAP: f32 = 6.0;
-/// タイル 1 枚の最小の大きさ。これより小さくなるなら、下に並べてスクロールする
-const TILE_MIN: egui::Vec2 = egui::vec2(520.0, 320.0);
+/// タイル 1 枚の縦横比の目安 (ターミナルは横長のほうが読みやすい)
+const TILE_ASPECT: f32 = 1.6;
 
-/// `n` 枚のタイルを `avail` の中に並べるときの (列数, 行数, 幅, 高さ, 全体の高さ)。
-/// 幅が足りる限り列を増やし、入りきらない行は下にはみ出させる (スクロールで見る)。
-fn tile_layout(n: usize, avail: egui::Vec2) -> (usize, usize, f32, f32, f32) {
+/// `n` 枚のタイルを、スクロールせずに `avail` の中に全部並べるときの (列数, 行数, 幅, 高さ)。
+/// 列数は、目安の縦横比で比べたときにタイルが一番大きくなるものを選ぶ。
+fn tile_layout(n: usize, avail: egui::Vec2) -> (usize, usize, f32, f32) {
     let n = n.max(1);
-    // 正方形に近い並び (従来どおり) を基本に、最小の幅を割らない列数まで減らす
-    let fit_cols = ((avail.x + TILE_GAP) / (TILE_MIN.x + TILE_GAP))
-        .floor()
-        .max(1.0) as usize;
-    let cols = ((n as f32).sqrt().ceil() as usize).min(fit_cols).max(1);
-    let rows = n.div_ceil(cols);
-    let w = (avail.x - TILE_GAP * (cols as f32 - 1.0)) / cols as f32;
-    let fit_h = (avail.y - TILE_GAP * (rows as f32 - 1.0)) / rows as f32;
-    let h = fit_h.max(TILE_MIN.y);
-    let total_h = h * rows as f32 + TILE_GAP * (rows as f32 - 1.0);
-    (cols, rows, w, h, total_h)
+    let size = |cols: usize| {
+        let rows = n.div_ceil(cols);
+        let w = (avail.x - TILE_GAP * (cols as f32 - 1.0)) / cols as f32;
+        let h = (avail.y - TILE_GAP * (rows as f32 - 1.0)) / rows as f32;
+        (rows, w, h)
+    };
+    // 目安の縦横比に収めたときの面積 (横長すぎる・縦長すぎるタイルは、使いにくい分を割り引く)
+    let score = |w: f32, h: f32| {
+        let (w, h) = (w.max(0.0), h.max(0.0));
+        let fitted_w = w.min(h * TILE_ASPECT);
+        fitted_w * (fitted_w / TILE_ASPECT)
+    };
+    let cols = (1..=n)
+        .max_by(|&a, &b| {
+            let (_, wa, ha) = size(a);
+            let (_, wb, hb) = size(b);
+            // 同じくらいなら列の少ないほう (行が揃いやすい) を選ぶ
+            score(wa, ha).total_cmp(&score(wb, hb)).then(b.cmp(&a))
+        })
+        .unwrap_or(1);
+    let (rows, w, h) = size(cols);
+    (cols, rows, w, h)
 }
 
 /// 「★ 起動時に開く」メニューで行われた操作。
@@ -1396,22 +1401,25 @@ mod tests {
     }
 
     #[test]
-    fn tile_layout_fits_when_few_and_scrolls_when_many() {
+    fn tiles_always_fit_on_one_screen() {
         let avail = egui::vec2(1600.0, 900.0);
-        // 4 枚なら 2×2 で画面に収まる
-        let (cols, rows, w, h, total) = tile_layout(4, avail);
-        assert_eq!((cols, rows), (2, 2));
-        assert!(w >= TILE_MIN.x && h >= TILE_MIN.y);
-        assert!(total <= avail.y + 0.5);
-        // 9 枚だと最小の高さを割るので、全体が画面より高くなる (スクロールする)
-        let (cols, rows, _, h, total) = tile_layout(9, avail);
-        assert_eq!((cols, rows), (3, 3));
-        assert_eq!(h, TILE_MIN.y);
-        assert!(total > avail.y);
-        // 狭い画面では列を減らす
-        let (cols, _, w, _, _) = tile_layout(4, egui::vec2(900.0, 900.0));
-        assert_eq!(cols, 1);
-        assert!(w >= TILE_MIN.x);
+        for n in 1..=12 {
+            let (cols, rows, w, h) = tile_layout(n, avail);
+            assert!(cols * rows >= n, "{n} 枚が全部入ること");
+            let total_w = w * cols as f32 + TILE_GAP * (cols as f32 - 1.0);
+            let total_h = h * rows as f32 + TILE_GAP * (rows as f32 - 1.0);
+            assert!(
+                total_w <= avail.x + 0.5 && total_h <= avail.y + 0.5,
+                "{n} 枚が画面に収まること"
+            );
+            // 空きの行ができない
+            assert!(cols * (rows - 1) < n, "{n} 枚で空の行ができないこと");
+        }
+        // 横長の画面で 2 枚なら横に並ぶ、4 枚なら 2×2
+        assert_eq!(tile_layout(2, avail).0, 2);
+        assert_eq!(tile_layout(4, avail).0, 2);
+        // 縦長の画面で 2 枚なら縦に並ぶ
+        assert_eq!(tile_layout(2, egui::vec2(800.0, 1400.0)).0, 1);
     }
 
     #[test]
